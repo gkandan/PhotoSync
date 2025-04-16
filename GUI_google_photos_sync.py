@@ -12,6 +12,7 @@ from googleapiclient.discovery import build
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 import pandas as pd
+import hashlib
 
 SCOPES = ['https://www.googleapis.com/auth/photoslibrary.readonly']
 CREDENTIALS_PATH = 'credentials.json'
@@ -148,6 +149,10 @@ def save_selection(selected_data, local_folder):
         json.dump(selected_data, f, indent=2)
     st.success("Selection saved!")
 
+def generate_key(section, media_id, filename):
+    raw_key = f"{section}_{media_id}_{filename}"
+    return hashlib.md5(raw_key.encode()).hexdigest()
+
 def main():
     st.set_page_config(layout="wide")
     st.title("📸 Google Photos Sync Dashboard")
@@ -198,7 +203,8 @@ def main():
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
                 st.text(f"Name: {filename}")
                 st.text(f"Creation Date: {format_local_timestamp(file_path)}")
-                checkbox_key = f"local_only_{file_path}"
+                #checkbox_key = f"local_only_{file_path}"
+                checkbox_key = generate_key("local_only", file_path, filename)
                 selected = st.checkbox(f"Select {filename}", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
                 st.session_state.checkbox_selections[checkbox_key] = selected
                 local_selection[file_path] = selected
@@ -211,7 +217,8 @@ def main():
                 st.image(item["thumbnail_url"], width=150)
                 st.text(f"Name: {item['filename']}")
                 st.text(f"Creation Date: {format_google_timestamp(item['creation_time'])}")
-                checkbox_key = f"google_only_{item['media_id']}"
+                #checkbox_key = f"google_only_{item['media_id']}"
+                checkbox_key = generate_key("google_only", item['media_id'], item['filename'])
                 selected = st.checkbox(f"Select {item['filename']}", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
                 st.session_state.checkbox_selections[checkbox_key] = selected
                 google_selection[item['media_id']] = selected
@@ -225,7 +232,8 @@ def main():
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
                 st.text(f"Name: {filename}")
                 st.text(f"Creation Date: {format_local_timestamp(file_path)}")
-                checkbox_key = f"local_{file_path}"
+                #checkbox_key = f"local_{file_path}"
+                checkbox_key = generate_key("common_local", file_path, filename)
                 selected = st.checkbox(f"Select {filename} (local)", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
                 st.session_state.checkbox_selections[checkbox_key] = selected
                 common_selection[file_path] = selected
@@ -237,10 +245,14 @@ def main():
                         st.image(item["thumbnail_url"], width=150)
                         st.text(f"Name: {item['filename']}")
                         st.text(f"Creation Date: {format_google_timestamp(item['creation_time'])}")
-                        checkbox_key = f"google_{item['media_id']}"
-                        selected = st.checkbox(f"Select {item['filename']} (google)", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
-                        st.session_state.checkbox_selections[checkbox_key] = selected
-                        common_selection[item['media_id']] = selected
+                        #checkbox_key = f"google_{item['media_id']}"
+                        checkbox_key = generate_key("common_google", item['media_id'], item['filename'])
+                        try:
+                            selected = st.checkbox(f"Select {item['filename']} (google)", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
+                            st.session_state.checkbox_selections[checkbox_key] = selected
+                            common_selection[item['media_id']] = selected
+                        except Exception as e:
+                            print("Duplicate key error")
 
         if st.button("Save Selection"):
             selected_data = {
