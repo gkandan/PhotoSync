@@ -6,9 +6,7 @@ from google.auth.transport.requests import Request
 
 # Define the scope required for accessing Google Photos
 SCOPES = [
-    'https://www.googleapis.com/auth/photoslibrary.readonly',
-    'https://www.googleapis.com/auth/photoslibrary.appendonly',
-    'https://www.googleapis.com/auth/photoslibrary.edit.appcreateddata'
+    'https://www.googleapis.com/auth/photoslibrary'
 ]
 
 TOKEN_FILE = 'token.pickle'
