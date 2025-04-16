@@ -11,6 +11,7 @@ from tzlocal import get_localzone
 from googleapiclient.discovery import build
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
+import pandas as pd
 
 SCOPES = ['https://www.googleapis.com/auth/photoslibrary.readonly']
 CREDENTIALS_PATH = 'credentials.json'
@@ -142,12 +143,23 @@ def generate_thumbnail(file_path):
     except:
         return "(Preview unavailable)"
 
+def save_selection(selected_data, local_folder):
+    with open(os.path.join(local_folder, 'photo_actions.json'), 'w') as f:
+        json.dump(selected_data, f, indent=2)
+    st.success("Selection saved!")
+
 def main():
     st.set_page_config(layout="wide")
     st.title("📸 Google Photos Sync Dashboard")
     st.markdown("Compare and manage your photos between local and Google Photos")
 
-    local_folder = st.text_input("Enter local folder path:")
+    # Initialize session_state for local folder, year, month, and selections
+    if 'local_folder' not in st.session_state:
+        st.session_state.local_folder = ''
+    if 'checkbox_selections' not in st.session_state:
+        st.session_state.checkbox_selections = {}
+
+    local_folder = st.text_input("Enter local folder path:", value=st.session_state.local_folder)
     year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=datetime.datetime.now().year)
     month = st.number_input("Enter month:", min_value=1, max_value=12, value=datetime.datetime.now().month)
 
@@ -180,21 +192,32 @@ def main():
 
         st.header("📁 Local Only Files")
         local_cols = st.columns(4)
+        local_selection = {}
         for idx, (file_path, filename) in enumerate(local_only_files.items()):
             with local_cols[idx % 4]:
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
                 st.text(f"Name: {filename}")
                 st.text(f"Creation Date: {format_local_timestamp(file_path)}")
+                checkbox_key = f"local_only_{file_path}"
+                selected = st.checkbox(f"Select {filename}", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
+                st.session_state.checkbox_selections[checkbox_key] = selected
+                local_selection[file_path] = selected
 
         st.header("☁️ Google Only Files")
         google_cols = st.columns(4)
+        google_selection = {}
         for idx, item in enumerate(google_only_detailed):
             with google_cols[idx % 4]:
                 st.image(item["thumbnail_url"], width=150)
                 st.text(f"Name: {item['filename']}")
                 st.text(f"Creation Date: {format_google_timestamp(item['creation_time'])}")
+                checkbox_key = f"google_only_{item['media_id']}"
+                selected = st.checkbox(f"Select {item['filename']}", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
+                st.session_state.checkbox_selections[checkbox_key] = selected
+                google_selection[item['media_id']] = selected
 
         st.header("🔁 Common Files (Side by Side)")
+        common_selection = {}
         for file_path, filename in common_files.items():
             col1, col2 = st.columns(2)
             with col1:
@@ -202,6 +225,11 @@ def main():
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
                 st.text(f"Name: {filename}")
                 st.text(f"Creation Date: {format_local_timestamp(file_path)}")
+                checkbox_key = f"local_{file_path}"
+                selected = st.checkbox(f"Select {filename} (local)", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
+                st.session_state.checkbox_selections[checkbox_key] = selected
+                common_selection[file_path] = selected
+
             with col2:
                 st.markdown("**Google**")
                 for item in google_files_detailed:
@@ -209,7 +237,18 @@ def main():
                         st.image(item["thumbnail_url"], width=150)
                         st.text(f"Name: {item['filename']}")
                         st.text(f"Creation Date: {format_google_timestamp(item['creation_time'])}")
-                        break
+                        checkbox_key = f"google_{item['media_id']}"
+                        selected = st.checkbox(f"Select {item['filename']} (google)", key=checkbox_key, value=st.session_state.checkbox_selections.get(checkbox_key, False))
+                        st.session_state.checkbox_selections[checkbox_key] = selected
+                        common_selection[item['media_id']] = selected
+
+        if st.button("Save Selection"):
+            selected_data = {
+                "local_only_selected": {file_path: selected for file_path, selected in local_selection.items() if selected},
+                "google_only_selected": {media_id: selected for media_id, selected in google_selection.items() if selected},
+                "common_selected": {file_path: selected for file_path, selected in common_selection.items() if selected},
+            }
+            save_selection(selected_data, local_folder)
 
 if __name__ == '__main__':
     main()
