@@ -85,8 +85,8 @@ def get_google_photos(service, year, month, local_filenames_set):
                 "creation_time": creation_time,
                 "mime_type": mime_type,
                 "thumbnail_url": media_item.get('baseUrl', '') + "=w400-h400"
-            });
-
+            })
+            
             google_files[media_id] = filename
 
             if not creation_time:
@@ -112,6 +112,15 @@ def get_google_photos(service, year, month, local_filenames_set):
             break
 
     return google_files, google_only_files_detailed, google_files_detailed
+
+def format_timestamp(timestamp):
+    try:
+        # Try to parse the timestamp with milliseconds
+        dt = datetime.datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        # If no milliseconds, parse without them
+        dt = datetime.datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 def generate_thumbnail(file_path):
     try:
@@ -169,14 +178,16 @@ def main():
         for idx, (file_path, filename) in enumerate(local_only_files.items()):
             with local_cols[idx % 4]:
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
-                st.checkbox(f"{filename}", key=f"local_{filename}")
+                st.text(f"Name: {filename}")
+                st.text(f"Creation Date: {format_timestamp(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%dT%H:%M:%SZ'))}")
 
         st.header("☁️ Google Only Files")
         google_cols = st.columns(4)
         for idx, item in enumerate(google_only_detailed):
             with google_cols[idx % 4]:
                 st.image(item["thumbnail_url"], width=150)
-                st.checkbox(f"{item['filename']}", key=f"google_{item['media_id']}")
+                st.text(f"Name: {item['filename']}")
+                st.text(f"Creation Date: {format_timestamp(item['creation_time'])}")
 
         st.header("🔁 Common Files (Side by Side)")
         for file_path, filename in common_files.items():
@@ -184,11 +195,15 @@ def main():
             with col1:
                 st.markdown("**Local**")
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
+                st.text(f"Name: {filename}")
+                st.text(f"Creation Date: {format_timestamp(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%dT%H:%M:%SZ'))}")
             with col2:
                 st.markdown("**Google**")
                 for idx, item in enumerate(google_files_detailed):
                     if normalize_filename(item['filename']) == normalize_filename(filename):
                         st.image(item["thumbnail_url"], width=150)
+                        st.text(f"Name: {item['filename']}")
+                        st.text(f"Creation Date: {format_timestamp(item['creation_time'])}")
                         break
 
 if __name__ == '__main__':
