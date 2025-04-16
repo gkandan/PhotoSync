@@ -6,6 +6,8 @@ import streamlit as st
 from PIL import Image
 from io import BytesIO
 import base64
+import pytz
+from tzlocal import get_localzone
 from googleapiclient.discovery import build
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
@@ -13,6 +15,8 @@ from google.auth.transport.requests import Request
 SCOPES = ['https://www.googleapis.com/auth/photoslibrary.readonly']
 CREDENTIALS_PATH = 'credentials.json'
 TOKEN_PATH = 'token.pickle'
+
+LOCAL_TZ = get_localzone()
 
 def authenticate_google_photos():
     creds = None
@@ -56,12 +60,7 @@ def get_google_photos(service, year, month, local_filenames_set):
         "pageSize": 100,
         "filters": {
             "dateFilter": {
-                "dates": [
-                    {
-                        "year": year,
-                        "month": month
-                    }
-                ]
+                "dates": [{"year": year, "month": month}]
             }
         }
     }
@@ -78,15 +77,16 @@ def get_google_photos(service, year, month, local_filenames_set):
             filename = media_item.get('filename', '')
             creation_time = media_item.get('mediaMetadata', {}).get('creationTime')
             mime_type = media_item.get('mimeType', '')
+            thumbnail_url = media_item.get('baseUrl', '') + "=w400-h400"
 
             google_files_detailed.append({
                 "media_id": media_id,
                 "filename": filename,
                 "creation_time": creation_time,
                 "mime_type": mime_type,
-                "thumbnail_url": media_item.get('baseUrl', '') + "=w400-h400"
+                "thumbnail_url": thumbnail_url
             })
-            
+
             google_files[media_id] = filename
 
             if not creation_time:
@@ -97,6 +97,8 @@ def get_google_photos(service, year, month, local_filenames_set):
             except ValueError:
                 dt = datetime.datetime.strptime(creation_time, "%Y-%m-%dT%H:%M:%SZ")
 
+            dt = dt.replace(tzinfo=datetime.timezone.utc).astimezone(LOCAL_TZ)
+
             if dt.year == year and dt.month == month:
                 if normalize_filename(filename) not in local_filenames_set:
                     google_only_files_detailed.append({
@@ -104,7 +106,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                         "filename": filename,
                         "creation_time": creation_time,
                         "mime_type": mime_type,
-                        "thumbnail_url": media_item.get('baseUrl', '') + "=w400-h400"
+                        "thumbnail_url": thumbnail_url
                     })
 
         next_page_token = results.get('nextPageToken')
@@ -113,13 +115,16 @@ def get_google_photos(service, year, month, local_filenames_set):
 
     return google_files, google_only_files_detailed, google_files_detailed
 
-def format_timestamp(timestamp):
+def format_google_timestamp(utc_timestamp):
     try:
-        # Try to parse the timestamp with milliseconds
-        dt = datetime.datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%fZ")
+        dt = datetime.datetime.strptime(utc_timestamp, "%Y-%m-%dT%H:%M:%S.%fZ")
     except ValueError:
-        # If no milliseconds, parse without them
-        dt = datetime.datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")
+        dt = datetime.datetime.strptime(utc_timestamp, "%Y-%m-%dT%H:%M:%SZ")
+    dt = dt.replace(tzinfo=datetime.timezone.utc).astimezone(LOCAL_TZ)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+def format_local_timestamp(path):
+    dt = datetime.datetime.fromtimestamp(os.path.getmtime(path)).astimezone(LOCAL_TZ)
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 def generate_thumbnail(file_path):
@@ -179,7 +184,7 @@ def main():
             with local_cols[idx % 4]:
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
                 st.text(f"Name: {filename}")
-                st.text(f"Creation Date: {format_timestamp(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%dT%H:%M:%SZ'))}")
+                st.text(f"Creation Date: {format_local_timestamp(file_path)}")
 
         st.header("☁️ Google Only Files")
         google_cols = st.columns(4)
@@ -187,7 +192,7 @@ def main():
             with google_cols[idx % 4]:
                 st.image(item["thumbnail_url"], width=150)
                 st.text(f"Name: {item['filename']}")
-                st.text(f"Creation Date: {format_timestamp(item['creation_time'])}")
+                st.text(f"Creation Date: {format_google_timestamp(item['creation_time'])}")
 
         st.header("🔁 Common Files (Side by Side)")
         for file_path, filename in common_files.items():
@@ -196,14 +201,14 @@ def main():
                 st.markdown("**Local**")
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
                 st.text(f"Name: {filename}")
-                st.text(f"Creation Date: {format_timestamp(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%dT%H:%M:%SZ'))}")
+                st.text(f"Creation Date: {format_local_timestamp(file_path)}")
             with col2:
                 st.markdown("**Google**")
-                for idx, item in enumerate(google_files_detailed):
+                for item in google_files_detailed:
                     if normalize_filename(item['filename']) == normalize_filename(filename):
                         st.image(item["thumbnail_url"], width=150)
                         st.text(f"Name: {item['filename']}")
-                        st.text(f"Creation Date: {format_timestamp(item['creation_time'])}")
+                        st.text(f"Creation Date: {format_google_timestamp(item['creation_time'])}")
                         break
 
 if __name__ == '__main__':
