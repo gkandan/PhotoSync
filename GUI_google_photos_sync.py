@@ -2,13 +2,14 @@ import os
 import pickle
 import json
 import datetime
+import pandas as pd
 import streamlit as st
 from googleapiclient.discovery import build
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 
-# === Google Photos Auth ===
-SCOPES = ['https://www.googleapis.com/auth/photoslibrary']
+# === AUTH ===
+SCOPES = ['https://www.googleapis.com/auth/photoslibrary.readonly']
 CREDENTIALS_PATH = 'credentials.json'
 TOKEN_PATH = 'token.pickle'
 
@@ -24,19 +25,15 @@ def authenticate_google_photos():
         else:
             flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_PATH, SCOPES)
             creds = flow.run_local_server(port=0)
-
         with open(TOKEN_PATH, 'wb') as token:
             pickle.dump(creds, token)
 
     return build('photoslibrary', 'v1', credentials=creds, static_discovery=False)
 
-# === Helper ===
 def normalize_filename(filename):
-    """Normalize the filename by removing the extension to handle HEIC vs JPG."""
-    base_name, _ = os.path.splitext(filename.lower())  # Case insensitive
+    base_name, _ = os.path.splitext(filename.lower())
     return base_name
 
-# === Local files ===
 def get_local_files(local_folder, year, month):
     local_files = {}
     for root, dirs, files in os.walk(local_folder):
@@ -47,10 +44,9 @@ def get_local_files(local_folder, year, month):
                 local_files[file_path] = file
     return local_files
 
-# === Google Photos fetch ===
-def get_google_photos(service, year, month, local_normalized_set):
+def get_google_photos(service, year, month, local_filenames_set):
     google_files = {}
-    google_only_detailed = []
+    google_only_files_detailed = []
     next_page_token = None
 
     body = {
@@ -70,6 +66,7 @@ def get_google_photos(service, year, month, local_normalized_set):
         media_items = results.get('mediaItems', [])
 
         for media_item in media_items:
+            google_files[media_item['id']] = media_item['filename']
             creation_time = media_item.get('mediaMetadata', {}).get('creationTime')
             if not creation_time:
                 continue
@@ -82,10 +79,9 @@ def get_google_photos(service, year, month, local_normalized_set):
             if dt.year == year and dt.month == month:
                 media_id = media_item['id']
                 filename = media_item.get('filename', '')
-                google_files[media_id] = filename
 
-                if normalize_filename(filename) not in local_normalized_set:
-                    google_only_detailed.append({
+                if normalize_filename(filename) not in local_filenames_set:
+                    google_only_files_detailed.append({
                         "media_id": media_id,
                         "filename": filename,
                         "creation_time": creation_time,
@@ -96,76 +92,108 @@ def get_google_photos(service, year, month, local_normalized_set):
         if not next_page_token:
             break
 
-    return google_files, google_only_detailed
+    return google_files, google_only_files_detailed
 
-# === Comparison and Output ===
-def compare_and_save(local_folder, year, month):
+def compare_and_save_lists(local_folder, year, month):
     service = authenticate_google_photos()
-
     local_files = get_local_files(local_folder, year, month)
-    local_filenames_set = set(local_files.values())
-    local_normalized = set(normalize_filename(f) for f in local_filenames_set)
+    local_filenames_set = set(normalize_filename(f) for f in local_files.values())
+    google_files, google_only_detailed = get_google_photos(service, year, month, local_filenames_set)
 
-    google_files, google_only_detailed = get_google_photos(service, year, month, local_normalized)
-
-    google_normalized = set(normalize_filename(f) for f in google_files.values())
-
-    # Common files
     common_files = {
-        path: name for path, name in local_files.items()
-        if normalize_filename(name) in google_normalized
+        file_path: local_files[file_path]
+        for file_path in local_files
+        if normalize_filename(local_files[file_path]) in [normalize_filename(v) for v in google_files.values()]
     }
 
-    # Google-only files
     google_only_files = {
-        media_id: filename for media_id, filename in google_files.items()
-        if normalize_filename(filename) not in local_normalized
+        media_id: google_files[media_id]
+        for media_id in google_files
+        if normalize_filename(google_files[media_id]) not in local_filenames_set
     }
 
-    # Local-only files
     local_only_files = {
-        path: name for path, name in local_files.items()
-        if normalize_filename(name) not in google_normalized
+        file_path: local_files[file_path]
+        for file_path in local_files
+        if normalize_filename(local_files[file_path]) not in [normalize_filename(v) for v in google_files.values()]
     }
 
-    # Save results
-    with open(os.path.join(local_folder, 'common_files.txt'), 'w') as f:
-        for path, name in common_files.items():
-            f.write(f"{path}: {name}\n")
+    with open(os.path.join(local_folder, 'common_files.txt'), 'w') as file:
+        for file_path, filename in common_files.items():
+            file.write(f"{file_path}: {filename}\n")
 
-    with open(os.path.join(local_folder, 'google_only_files.txt'), 'w') as f:
-        for mid, name in google_only_files.items():
-            f.write(f"{mid}: {name}\n")
+    with open(os.path.join(local_folder, 'google_only_files.txt'), 'w') as file:
+        for media_id, filename in google_only_files.items():
+            file.write(f"{media_id}: {filename}\n")
 
-    with open(os.path.join(local_folder, 'local_only_files.txt'), 'w') as f:
-        for path, name in local_only_files.items():
-            f.write(f"{path}: {name}\n")
+    with open(os.path.join(local_folder, 'local_only_files.txt'), 'w') as file:
+        for file_path, filename in local_only_files.items():
+            file.write(f"{file_path}: {filename}\n")
 
-    with open(os.path.join(local_folder, 'google_only_photos.json'), 'w') as f:
-        json.dump(google_only_detailed, f, indent=2)
+    with open(os.path.join(local_folder, 'google_only_photos.json'), 'w') as file:
+        json.dump(google_only_detailed, file, indent=2)
 
-    return google_only_detailed, common_files, local_only_files
+    print("✅ Lists and JSON saved successfully.")
+    return local_only_files, common_files, google_only_detailed
 
 # === Streamlit UI ===
-st.title("📸 Google Photos vs Local Photo Comparator")
+st.title("📸 Photo Sync Dashboard")
 
-local_folder = st.text_input("Enter local folder path:", r"E:\Primary\Photos\2024\8_Aug")
-year = st.number_input("Year:", min_value=2000, max_value=2100, value=2024)
-month = st.number_input("Month:", min_value=1, max_value=12, value=8)
+local_folder = st.text_input("📁 Enter Local Folder Path")
+year = st.number_input("📅 Year", min_value=2000, max_value=2100, step=1)
+month = st.number_input("📅 Month", min_value=1, max_value=12, step=1)
 
-if st.button("Compare and Generate JSON"):
-    with st.spinner("Processing..."):
-        google_photos, common_files, local_only = compare_and_save(local_folder, year, month)
-    st.success("Comparison completed! Scroll down to preview.")
+if st.button("🔍 Analyze Photos") and local_folder:
+    local_only, common_files, google_only_photos = compare_and_save_lists(local_folder, year, month)
+    st.session_state["local_only"] = local_only
+    st.session_state["common_files"] = common_files
+    st.session_state["google_only"] = google_only_photos
 
+if "google_only" in st.session_state:
     st.subheader("🟡 Google-only Photos")
-    for item in google_photos:
-        st.image(item["thumbnail_url"], width=150, caption=item["filename"])
+    google_selected = []
+    for i in range(0, len(st.session_state["google_only"]), 4):
+        cols = st.columns(4)
+        for idx, item in enumerate(st.session_state["google_only"][i:i+4]):
+            with cols[idx]:
+                st.image(item["thumbnail_url"], width=150, caption=item["filename"])
+                if st.checkbox("Select", key=f"google_{item['media_id']}"):
+                    google_selected.append(item)
 
-    st.subheader("🟢 Local-only Files")
-    for path, name in local_only.items():
-        st.write(f"{name}")
+if "local_only" in st.session_state:
+    st.subheader("🟢 Local-only Photos")
+    local_selected = []
+    items = list(st.session_state["local_only"].items())
+    for i in range(0, len(items), 4):
+        cols = st.columns(4)
+        for idx, (path, name) in enumerate(items[i:i+4]):
+            with cols[idx]:
+                if os.path.exists(path):
+                    st.image(path, width=150, caption=name)
+                    if st.checkbox("Select", key=f"local_{path}"):
+                        local_selected.append((path, name))
+                else:
+                    st.warning(f"Missing: {name}")
 
-    st.subheader("🔵 Common Files")
-    for path, name in common_files.items():
-        st.write(f"{name}")
+if "common_files" in st.session_state:
+    st.subheader("🔍 Compare Common Files Side-by-Side")
+    for path, name in st.session_state["common_files"].items():
+        if os.path.exists(path):
+            cols = st.columns(2)
+            with cols[0]:
+                st.image(path, width=250, caption="Local: " + name)
+            with cols[1]:
+                match = next((item for item in st.session_state["google_only"] if item["filename"] == name), None)
+                if match:
+                    st.image(match["thumbnail_url"], width=250, caption="Google (Similar)")
+                else:
+                    st.info("No matching Google preview")
+
+if st.button("💾 Save Selection"):
+    export_data = {
+        "google_selected": [item["media_id"] for item in google_selected],
+        "local_selected": [path for path, _ in local_selected],
+    }
+    df = pd.DataFrame(dict([(k, pd.Series(v)) for k, v in export_data.items()]))
+    df.to_csv("selected_photos.csv", index=False)
+    st.success("✅ Saved to selected_photos.csv")
