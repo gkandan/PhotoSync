@@ -85,7 +85,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                 "creation_time": creation_time,
                 "mime_type": mime_type,
                 "thumbnail_url": media_item.get('baseUrl', '') + "=w400-h400"
-            })
+            });
 
             google_files[media_id] = filename
 
@@ -131,7 +131,7 @@ def generate_thumbnail(file_path):
 def main():
     st.set_page_config(layout="wide")
     st.title("📸 Google Photos Sync Dashboard")
-    st.markdown("Compare and review photos between your local folder and Google Photos")
+    st.markdown("Compare and manage your photos between local and Google Photos")
 
     local_folder = st.text_input("Enter local folder path:")
     year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=datetime.datetime.now().year)
@@ -169,14 +169,14 @@ def main():
         for idx, (file_path, filename) in enumerate(local_only_files.items()):
             with local_cols[idx % 4]:
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
-                st.markdown(f"*{filename}*")
+                st.checkbox(f"{filename}", key=f"local_{filename}")
 
         st.header("☁️ Google Only Files")
         google_cols = st.columns(4)
         for idx, item in enumerate(google_only_detailed):
             with google_cols[idx % 4]:
                 st.image(item["thumbnail_url"], width=150)
-                st.markdown(f"*{item['filename']}*")
+                st.checkbox(f"{item['filename']}", key=f"google_{item['media_id']}")
 
         st.header("🔁 Common Files (Side by Side)")
         for file_path, filename in common_files.items():
@@ -186,7 +186,7 @@ def main():
                 st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
             with col2:
                 st.markdown("**Google**")
-                for item in google_files_detailed:
+                for idx, item in enumerate(google_files_detailed):
                     if normalize_filename(item['filename']) == normalize_filename(filename):
                         st.image(item["thumbnail_url"], width=150)
                         break
