@@ -32,6 +32,12 @@ def authenticate_google_photos():
     return build('photoslibrary', 'v1', credentials=creds, static_discovery=False)
 
 
+def normalize_filename(filename):
+    """Normalize the filename by removing the extension to handle HEIC vs JPG."""
+    base_name, _ = os.path.splitext(filename.lower())  # Make comparison case insensitive
+    return base_name
+
+
 def get_local_files(local_folder, year, month):
     """Get all files in the local folder and subfolders, filtered by the given year and month."""
     local_files = {}
@@ -42,6 +48,7 @@ def get_local_files(local_folder, year, month):
             if file_mod_time.year == year and file_mod_time.month == month:
                 local_files[file_path] = file
     return local_files
+
 
 def get_google_photos(service, year, month, local_filenames_set):
     """Get all media items from Google Photos for the given year and month using mediaItems.search."""
@@ -85,7 +92,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                 media_id = media_item['id']
                 filename = media_item.get('filename', '')
 
-                if filename not in local_filenames_set:
+                if normalize_filename(filename) not in [normalize_filename(fn) for fn in local_filenames_set]:
                     google_only_files_detailed.append({
                         "media_id": media_id,
                         "filename": filename,
@@ -99,35 +106,34 @@ def get_google_photos(service, year, month, local_filenames_set):
 
     return google_files, google_only_files_detailed
 
+
 def compare_and_save_lists(local_folder, year, month):
     """Compare local files with Google Photos files, save the lists, and update album."""
     service = authenticate_google_photos()
 
-    #check_media_item_exists(service,"ADHgi1FctRRTrPFAdTqLKGYqmZhGRHJwwjf1mKCOSqUb0F02LAfd46wdo0KKdW1TJJrT1V_LHD2iOtaOe09kYcZjz52h8tKYDg")
-    #add_media_to_album(service,"ADHgi1E6yCoJAn85G55nSHIzKgnzzvPpUjD7Hd7Aynivy44fo3k-bCkF4Ae1siwU0wCO5cgLqgi5","ADHgi1FctRRTrPFAdTqLKGYqmZhGRHJwwjf1mKCOSqUb0F02LAfd46wdo0KKdW1TJJrT1V_LHD2iOtaOe09kYcZjz52h8tKYDg")
     local_files = get_local_files(local_folder, year, month)
     local_filenames_set = set(local_files.values())
-    google_files, google_only_detailed  = get_google_photos(service, year, month,local_filenames_set)
+    google_files, google_only_detailed = get_google_photos(service, year, month, local_filenames_set)
 
     # Files in both local and Google Photos
     common_files = {
         file_path: local_files[file_path]
         for file_path in local_files
-        if local_files[file_path] in google_files.values()
+        if normalize_filename(local_files[file_path]) in [normalize_filename(f) for f in google_files.values()]
     }
 
     # Files in Google Photos but not in local
     google_only_files = {
         media_id: google_files[media_id]
         for media_id in google_files
-        if google_files[media_id] not in local_files.values()
+        if normalize_filename(google_files[media_id]) not in [normalize_filename(fn) for fn in local_files.values()]
     }
 
     # Files in local but not in Google Photos
     local_only_files = {
         file_path: local_files[file_path]
         for file_path in local_files
-        if local_files[file_path] not in google_files.values()
+        if normalize_filename(local_files[file_path]) not in [normalize_filename(fn) for fn in google_files.values()]
     }
 
     # Save lists to files
@@ -143,13 +149,12 @@ def compare_and_save_lists(local_folder, year, month):
         for file_path, filename in local_only_files.items():
             file.write(f"{file_path}: {filename}\n")
 
-    #print(google_only_files)
-
-# Save Google-only detailed list as JSON (for UI like Streamlit)
+    # Save Google-only detailed list as JSON (for UI like Streamlit)
     with open(os.path.join(local_folder, 'google_only_photos.json'), 'w') as file:
         json.dump(google_only_detailed, file, indent=2)
 
     print("✅ Lists and JSON saved successfully.")
+
 
 # === Example Usage ===
 local_folder = r'E:\Primary\Photos\2024\8_Aug'  # Change to your folder path
