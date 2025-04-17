@@ -137,11 +137,13 @@ def format_local_timestamp(path):
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 def generate_thumbnail(file_path):
+    ext = os.path.splitext(file_path)[1].lower()
+    # For videos, return None so we know to call st.video()
+    if ext in ['.mp4', '.mov', '.avi', '.mkv']:
+        return None
+
     try:
         with open(file_path, 'rb') as img_file:
-            ext = os.path.splitext(file_path)[1].lower()
-            if ext in ['.mp4', '.mov', '.avi']:
-                return "🎥 Video File"
             image = Image.open(img_file)
             image.thumbnail((200, 200))
             buffered = BytesIO()
@@ -184,7 +186,7 @@ def main():
         st.success("Comparison complete!")
 
     if 'local_only_files' in st.session_state:
-        with st.expander(f"📁 Local Only Files ({len(st.session_state.local_only_files)})", expanded=True):
+        with st.expander(f"📁 Local Only Files ({len(st.session_state.local_only_files)})", expanded=False):
 
             # Button to move all local-only files
             if st.button("📂 Move All to 'Local' Subfolder"):
@@ -204,8 +206,17 @@ def main():
             cols = st.columns(4)
             for idx, (file_path, filename) in enumerate(st.session_state.local_only_files.items()):
                 with cols[idx % 4]:
-                    st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
+                    ext = os.path.splitext(file_path)[1].lower()
+                    if ext in ['.mp4', '.mov', '.avi', '.mkv']:
+                        # Show a playable video widget
+                        st.video(file_path, format="video/mp4")
+                    else:
+                        # Render image thumbnail
+                        thumb_html = generate_thumbnail(file_path)
+                        st.markdown(thumb_html, unsafe_allow_html=True)
+
                     st.text(f"{filename}\n{format_local_timestamp(file_path)}")
+
                     if st.button("Upload", key=f"upload_{idx}"):
                         st.warning("Upload not implemented in demo.")
                     if st.button("Delete", key=f"delete_local_{idx}"):
@@ -213,7 +224,7 @@ def main():
                         st.success(f"Deleted {filename}")
 
     if 'google_only_detailed' in st.session_state:
-        with st.expander(f"☁️ Google Only Files ({len(st.session_state.google_only_detailed)})", expanded=True):
+        with st.expander(f"☁️ Google Only Files ({len(st.session_state.google_only_detailed)})", expanded=False):
 
             if st.button("📥 Open All in New Tabs for Manual Download"):
                 for item in st.session_state.google_only_detailed:
@@ -254,13 +265,20 @@ def main():
                         webbrowser.open_new_tab(item['product_url'])
 
     if 'common_files' in st.session_state:
-        with st.expander(f"🔁 Common Files ({len(st.session_state.common_files)})", expanded=True):
+        with st.expander(f"🔁 Common Files ({len(st.session_state.common_files)})", expanded=False):
 
             for idx, (file_path, filename) in enumerate(st.session_state.common_files.items()):
                 col1, col2 = st.columns(2)
                 with col1:
                     st.markdown("**Local**")
-                    st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
+                    ext = os.path.splitext(file_path)[1].lower()
+                    if ext in ['.mp4', '.mov', '.avi', '.mkv']:
+                        # Show a playable video widget
+                        st.video(file_path, format="video/mp4")
+                    else:
+                        # Render image thumbnail
+                        thumb_html = generate_thumbnail(file_path)
+                        st.markdown(thumb_html, unsafe_allow_html=True)
                     st.text(f"{filename}\n{format_local_timestamp(file_path)}")
                     if st.button("Delete Local", key=f"delete_common_local_{idx}"):
                         os.remove(file_path)
