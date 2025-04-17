@@ -153,6 +153,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                 "media_id": media_id,
                 "filename": filename,
                 "creation_time": creation_time,
+                "google_timestamp": format_google_timestamp(creation_time),
                 "mime_type": mime_type,
                 "base_url": base_url,
                 "thumbnail_url": thumbnail_url,
@@ -177,6 +178,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                         "media_id": media_id,
                         "filename": filename,
                         "creation_time": creation_time,
+                        "google_timestamp": format_google_timestamp(creation_time),
                         "mime_type": mime_type,
                         "base_url": base_url,
                         "thumbnail_url": thumbnail_url,
@@ -205,7 +207,12 @@ def generate_thumbnail(file_path):
     ext = os.path.splitext(file_path)[1].lower()
     # For videos, return None so we know to call st.video()
     if ext in ['.mp4', '.mov', '.avi', '.mkv']:
-        return None
+        return f"""
+                    <video width="320" controls>
+                        <source src="file:///{file_path.replace('\\', '/')}" type="video/mp4">
+                        Your browser does not support the video tag.
+                    </video>
+                    """
 
     try:
         with open(file_path, 'rb') as img_file:
@@ -238,7 +245,25 @@ def main():
         google_files, google_only_detailed, google_files_detailed = get_google_photos(service, year, month, local_filenames_set)
 
         common_files = {
-            fp: f for fp, f in local_files.items()
+            fp: {
+                "filename": f,
+                "thumb_html": generate_thumbnail(fp),
+                "local_timestamp" : format_local_timestamp(fp),
+                **(
+                    {
+                        "google_filename": gmatch["filename"],
+                        "google_thumbnail_url": gmatch["thumbnail_url"],
+                        "google_timestamp": gmatch["google_timestamp"],
+                        "google_product_url": gmatch["product_url"],
+                        "match": f"{format_local_timestamp(fp)}" == f"{gmatch['google_timestamp']}"
+                    } if (gmatch := next(
+                        (item for item in google_files_detailed
+                        if normalize_filename(item["filename"]) == normalize_filename(f)),
+                        None
+                    )) else {}
+                )
+            }
+            for fp, f in local_files.items()
             if normalize_filename(f) in [normalize_filename(gf) for gf in google_files.values()]
         }
 
@@ -304,8 +329,8 @@ def main():
                         for item in st.session_state.google_files_detailed:
                             if item["filename"] == google:
                                 st.text(f"{item['filename']}")
-                                st.text(f"{format_google_timestamp(item['creation_time'])}")
-                                match = f"{format_local_timestamp(local)}" == f"{format_google_timestamp(item['creation_time'])}"
+                                st.text(f"{item['google_timestamp']}")
+                                match = f"{format_local_timestamp(local)}" == f"{item['google_timestamp']}"
                                 st.image(item["thumbnail_url"], width=250)
                                 if st.button("Open", key=f"open_visual_similar_google_{item['filename']}_{local}"):
                                     webbrowser.open_new_tab(item['product_url'])
@@ -441,7 +466,7 @@ def main():
             for idx, item in enumerate(st.session_state.google_only_detailed):
                 with cols[idx % 4]:
                     st.image(item["thumbnail_url"], width=150)
-                    st.text(f"{item['filename']}\n{format_google_timestamp(item['creation_time'])}")
+                    st.text(f"{item['filename']}\n{item['google_timestamp']}")
                     if st.button("Open", key=f"open_google_{idx}"):
                         webbrowser.open_new_tab(item['product_url'])
             print('end processing google only files')
@@ -449,38 +474,22 @@ def main():
     if 'common_files' in st.session_state:
         with st.expander(f"🔁 Common Files ({len(st.session_state.common_files)})", expanded=False):
 
-            for idx, (file_path, filename) in enumerate(st.session_state.common_files.items()):
+            for idx, (file_path, data) in enumerate(st.session_state.common_files.items()):
+                filename = data["filename"]
+                match = data["match"]
                 col1, col2, col3 = st.columns(3)
-                match = False
                 with col1:
                     st.markdown("**Local**")
-                    ext = os.path.splitext(file_path)[1].lower()
-                    if ext in ['.mp4', '.mov', '.avi', '.mkv']:
-                        # Custom HTML video player with fixed width
-                        video_html = f"""
-                        <video width="320" controls>
-                            <source src="file:///{file_path.replace('\\', '/')}" type="video/mp4">
-                            Your browser does not support the video tag.
-                        </video>
-                        """
-                        st.markdown(video_html, unsafe_allow_html=True)
-                    else:
-                        # Render image thumbnail
-                        thumb_html = generate_thumbnail(file_path)
-                        st.markdown(thumb_html, unsafe_allow_html=True)
-                    st.text(f"{filename}\n{format_local_timestamp(file_path)}")
+                    st.markdown(data["thumb_html"], unsafe_allow_html=True)
+                    st.text(f"{filename}\n{data['local_timestamp']}")
                     if st.button(f"Open File_{file_path}"):
                         open_file(file_path)
                 with col2:
                     st.markdown("**Google**")
-                    for item in st.session_state.google_files_detailed:
-                        if normalize_filename(item["filename"]) == normalize_filename(filename):
-                            st.image(item["thumbnail_url"], width=150)
-                            st.text(f"{item['filename']}\n{format_google_timestamp(item['creation_time'])}")
-                            match = f"{format_local_timestamp(file_path)}" == f"{format_google_timestamp(item['creation_time'])}"
-                            if st.button("Open in Google Photos", key=f"open_common_google_{idx}"):
-                                webbrowser.open_new_tab(item['product_url'])
-                            break
+                    st.image(data["google_thumbnail_url"], width=150)
+                    st.text(f"{data['google_filename']}\n{data['google_timestamp']}")        
+                    if st.button("Open in Google Photos", key=f"open_common_google_{idx}"):
+                        webbrowser.open_new_tab(data['google_product_url'])
                 with col3:
                     if match:
                         st.text(f"✅ Match found")
