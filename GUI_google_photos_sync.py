@@ -14,6 +14,9 @@ from google.auth.transport.requests import Request
 import hashlib
 import webbrowser
 import requests 
+import subprocess
+import platform
+
 
 SCOPES = ['https://www.googleapis.com/auth/photoslibrary']
 CREDENTIALS_PATH = 'credentials.json'
@@ -39,19 +42,48 @@ def authenticate_google_photos():
 
     return build('photoslibrary', 'v1', credentials=creds, static_discovery=False)
 
+def run_custom_powershell_script(script_path, folder_path):
+    try:
+        subprocess.run([
+            "powershell",
+            "-ExecutionPolicy", "Bypass",
+            "-File", script_path,
+            "-folderPath", folder_path
+        ], check=True)
+        st.success("✅ PowerShell script executed successfully.")
+    except subprocess.CalledProcessError as e:
+        st.error(f"❌ PowerShell script failed: {e}")
+    except Exception as e:
+        st.error(f"⚠️ Unexpected error: {e}")
+
+
 def normalize_filename(filename):
     base_name, _ = os.path.splitext(filename.lower())
     return base_name
 
+def open_file(filepath):
+    try:
+        if platform.system() == "Windows":
+            os.startfile(filepath)
+        elif platform.system() == "Darwin":  # macOS
+            subprocess.call(["open", filepath])
+        else:  # Linux
+            subprocess.call(["xdg-open", filepath])
+    except Exception as e:
+        print(f"Error opening file: {e}")
+
 def get_local_files(local_folder, year, month):
     local_files = {}
+    local_files_outside_of_time = {}
     for root, dirs, files in os.walk(local_folder):
         for file in files:
             file_path = os.path.join(root, file)
             file_mod_time = datetime.datetime.fromtimestamp(os.path.getmtime(file_path))
             if file_mod_time.year == year and file_mod_time.month == month:
                 local_files[file_path] = file
-    return local_files
+            else:
+                local_files_outside_of_time[file_path] = file
+    return local_files, local_files_outside_of_time
 
 def get_google_photos(service, year, month, local_filenames_set):
     google_files = {}
@@ -157,13 +189,13 @@ def main():
     st.set_page_config(layout="wide")
     st.title("📸 Google Photos Sync Dashboard")
 
-    local_folder = st.text_input("Enter local folder path:")
-    year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=datetime.datetime.now().year)
-    month = st.number_input("Enter month:", min_value=1, max_value=12, value=datetime.datetime.now().month)
+    local_folder = st.text_input("Enter local folder path:",value=r"E:\Primary\Photos\2024\9_Sep")
+    year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=2024)
+    month = st.number_input("Enter month:", min_value=1, max_value=12, value=9)
 
     if st.button("Compare Now") and os.path.exists(local_folder):
         service = authenticate_google_photos()
-        local_files = get_local_files(local_folder, year, month)
+        local_files, local_files_outside_of_time = get_local_files(local_folder, year, month)
         local_filenames_set = set(normalize_filename(f) for f in local_files.values())
         google_files, google_only_detailed, google_files_detailed = get_google_photos(service, year, month, local_filenames_set)
 
@@ -182,8 +214,50 @@ def main():
         st.session_state.google_files_detailed = google_files_detailed
         st.session_state.common_files = common_files
         st.session_state.local_only_files = local_only_files
+        st.session_state.local_files_outside_of_time = local_files_outside_of_time
 
         st.success("Comparison complete!")
+
+    if 'local_files_outside_of_time' in st.session_state:
+        with st.expander(f"📁 Local Files Outside Time Interval ({len(st.session_state.local_files_outside_of_time)})", expanded=False):
+
+            # Button to move all local-only files
+            if st.button("📂 Move All to 'LocalOutside' Subfolder"):
+                local_subfolder = os.path.join(local_folder, "LocalOutside")
+                os.makedirs(local_subfolder, exist_ok=True)
+                moved_count = 0
+                for file_path, filename in list(st.session_state.local_files_outside_of_time.items()):
+                    new_path = os.path.join(local_subfolder, os.path.basename(file_path))
+                    try:
+                        os.rename(file_path, new_path)
+                        moved_count += 1
+                        del st.session_state.local_only_files[file_path]
+                    except Exception as e:
+                        st.error(f"Failed to move {filename}: {str(e)}")
+                st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
+            
+            if st.button("▶️ Run PowerShell Script on Folder"):
+                script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+                folder_path = os.path.join(local_folder, "LocalOutside")
+                run_custom_powershell_script(script_path, folder_path)
+
+            cols = st.columns(4)
+            for idx, (file_path, filename) in enumerate(st.session_state.local_files_outside_of_time.items()):
+                with cols[idx % 4]:
+                    ext = os.path.splitext(file_path)[1].lower()
+                    if ext in ['.mp4', '.mov', '.avi', '.mkv']:
+                        # Show a playable video widget
+                        st.video(file_path, format="video/mp4")
+                    else:
+                        # Render image thumbnail
+                        thumb_html = generate_thumbnail(file_path)
+                        st.markdown(thumb_html, unsafe_allow_html=True)
+
+                    st.text(f"{filename}\n{format_local_timestamp(file_path)}")
+
+                    if st.button("Delete", key=f"delete_local_outside_{idx}"):
+                        os.remove(file_path)
+                        st.success(f"Deleted {filename}")
 
     if 'local_only_files' in st.session_state:
         with st.expander(f"📁 Local Only Files ({len(st.session_state.local_only_files)})", expanded=False):
@@ -217,8 +291,6 @@ def main():
 
                     st.text(f"{filename}\n{format_local_timestamp(file_path)}")
 
-                    if st.button("Upload", key=f"upload_{idx}"):
-                        st.warning("Upload not implemented in demo.")
                     if st.button("Delete", key=f"delete_local_{idx}"):
                         os.remove(file_path)
                         st.success(f"Deleted {filename}")
@@ -273,16 +345,21 @@ def main():
                     st.markdown("**Local**")
                     ext = os.path.splitext(file_path)[1].lower()
                     if ext in ['.mp4', '.mov', '.avi', '.mkv']:
-                        # Show a playable video widget
-                        st.video(file_path, format="video/mp4")
+                        # Custom HTML video player with fixed width
+                        video_html = f"""
+                        <video width="320" controls>
+                            <source src="file:///{file_path.replace('\\', '/')}" type="video/mp4">
+                            Your browser does not support the video tag.
+                        </video>
+                        """
+                        st.markdown(video_html, unsafe_allow_html=True)
                     else:
                         # Render image thumbnail
                         thumb_html = generate_thumbnail(file_path)
                         st.markdown(thumb_html, unsafe_allow_html=True)
                     st.text(f"{filename}\n{format_local_timestamp(file_path)}")
-                    if st.button("Delete Local", key=f"delete_common_local_{idx}"):
-                        os.remove(file_path)
-                        st.success(f"Deleted local copy of {filename}")
+                    if st.button(f"Open File_{file_path}"):
+                        open_file(file_path)
                 with col2:
                     st.markdown("**Google**")
                     for item in st.session_state.google_files_detailed:
