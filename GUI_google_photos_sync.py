@@ -13,6 +13,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 import hashlib
 import webbrowser
+import requests 
 
 SCOPES = ['https://www.googleapis.com/auth/photoslibrary']
 CREDENTIALS_PATH = 'credentials.json'
@@ -88,6 +89,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                 "filename": filename,
                 "creation_time": creation_time,
                 "mime_type": mime_type,
+                "base_url": base_url,
                 "thumbnail_url": thumbnail_url,
                 "product_url": product_url
             })
@@ -111,6 +113,7 @@ def get_google_photos(service, year, month, local_filenames_set):
                         "filename": filename,
                         "creation_time": creation_time,
                         "mime_type": mime_type,
+                        "base_url": base_url,
                         "thumbnail_url": thumbnail_url,
                         "product_url": product_url
                     })
@@ -181,50 +184,96 @@ def main():
         st.success("Comparison complete!")
 
     if 'local_only_files' in st.session_state:
-        st.header("📁 Local Only Files")
-        cols = st.columns(4)
-        for idx, (file_path, filename) in enumerate(st.session_state.local_only_files.items()):
-            with cols[idx % 4]:
-                st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
-                st.text(f"{filename}\n{format_local_timestamp(file_path)}")
-                if st.button("Upload", key=f"upload_{idx}"):
-                    st.warning("Upload not implemented in demo.")
-                if st.button("Delete", key=f"delete_local_{idx}"):
-                    os.remove(file_path)
-                    st.success(f"Deleted {filename}")
+        with st.expander(f"📁 Local Only Files ({len(st.session_state.local_only_files)})", expanded=True):
+
+            # Button to move all local-only files
+            if st.button("📂 Move All to 'Local' Subfolder"):
+                local_subfolder = os.path.join(local_folder, "Local")
+                os.makedirs(local_subfolder, exist_ok=True)
+                moved_count = 0
+                for file_path, filename in list(st.session_state.local_only_files.items()):
+                    new_path = os.path.join(local_subfolder, os.path.basename(file_path))
+                    try:
+                        os.rename(file_path, new_path)
+                        moved_count += 1
+                        del st.session_state.local_only_files[file_path]
+                    except Exception as e:
+                        st.error(f"Failed to move {filename}: {str(e)}")
+                st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
+
+            cols = st.columns(4)
+            for idx, (file_path, filename) in enumerate(st.session_state.local_only_files.items()):
+                with cols[idx % 4]:
+                    st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
+                    st.text(f"{filename}\n{format_local_timestamp(file_path)}")
+                    if st.button("Upload", key=f"upload_{idx}"):
+                        st.warning("Upload not implemented in demo.")
+                    if st.button("Delete", key=f"delete_local_{idx}"):
+                        os.remove(file_path)
+                        st.success(f"Deleted {filename}")
 
     if 'google_only_detailed' in st.session_state:
-        st.header("☁️ Google Only Files")
-        cols = st.columns(4)
-        for idx, item in enumerate(st.session_state.google_only_detailed):
-            with cols[idx % 4]:
-                st.image(item["thumbnail_url"], width=150)
-                st.text(f"{item['filename']}\n{format_google_timestamp(item['creation_time'])}")
-                if st.button("Download", key=f"download_google_{idx}"):
-                    st.warning("Download not implemented in demo.")
-                if st.button("Delete", key=f"delete_google_{idx}"):
+        with st.expander(f"☁️ Google Only Files ({len(st.session_state.google_only_detailed)})", expanded=True):
+
+            if st.button("📥 Open All in New Tabs for Manual Download"):
+                for item in st.session_state.google_only_detailed:
                     webbrowser.open_new_tab(item['product_url'])
+                st.success("Opened all Google-only files in new browser tabs.")
+
+            # Button to download all Google-only files
+            if st.button("📥 Download All to 'Google_Only' Subfolder"):
+                download_folder = os.path.join(local_folder, "Google_Only")
+                os.makedirs(download_folder, exist_ok=True)
+                downloaded_count = 0
+
+                for item in st.session_state.google_only_detailed:
+                    download_url = item['base_url'] + "=d"
+                    save_path = os.path.join(download_folder, item['filename'])
+                    print('Downloading:', download_url, 'to', save_path)
+                    try:
+                        response = requests.get(download_url)
+                        if response.status_code == 200:
+                            with open(save_path, 'wb') as f:
+                                f.write(response.content)
+                            downloaded_count += 1
+                        else:
+                            st.error(f"Failed to download {item['filename']}")
+                    except Exception as e:
+                        st.error(f"Error downloading {item['filename']}: {str(e)}")
+
+                st.success(f"Downloaded {downloaded_count} file(s) to '{download_folder}'")
+
+            cols = st.columns(4)
+            for idx, item in enumerate(st.session_state.google_only_detailed):
+                with cols[idx % 4]:
+                    st.image(item["thumbnail_url"], width=150)
+                    st.text(f"{item['filename']}\n{format_google_timestamp(item['creation_time'])}")
+                    if st.button("Download", key=f"download_google_{idx}"):
+                        st.warning("Download not implemented in demo.")
+                    if st.button("Delete", key=f"delete_google_{idx}"):
+                        webbrowser.open_new_tab(item['product_url'])
 
     if 'common_files' in st.session_state:
-        st.header("🔁 Common Files")
-        for idx, (file_path, filename) in enumerate(st.session_state.common_files.items()):
-            col1, col2 = st.columns(2)
-            with col1:
-                st.markdown("**Local**")
-                st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
-                st.text(f"{filename}\n{format_local_timestamp(file_path)}")
-                if st.button("Delete Local", key=f"delete_common_local_{idx}"):
-                    os.remove(file_path)
-                    st.success(f"Deleted local copy of {filename}")
-            with col2:
-                st.markdown("**Google**")
-                for item in st.session_state.google_files_detailed:
-                    if normalize_filename(item["filename"]) == normalize_filename(filename):
-                        st.image(item["thumbnail_url"], width=150)
-                        st.text(f"{item['filename']}\n{format_google_timestamp(item['creation_time'])}")
-                        if st.button("Open in Google Photos", key=f"open_google_{idx}"):
-                            webbrowser.open_new_tab(item['product_url'])
-                        break
+        with st.expander(f"🔁 Common Files ({len(st.session_state.common_files)})", expanded=True):
+
+            for idx, (file_path, filename) in enumerate(st.session_state.common_files.items()):
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.markdown("**Local**")
+                    st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
+                    st.text(f"{filename}\n{format_local_timestamp(file_path)}")
+                    if st.button("Delete Local", key=f"delete_common_local_{idx}"):
+                        os.remove(file_path)
+                        st.success(f"Deleted local copy of {filename}")
+                with col2:
+                    st.markdown("**Google**")
+                    for item in st.session_state.google_files_detailed:
+                        if normalize_filename(item["filename"]) == normalize_filename(filename):
+                            st.image(item["thumbnail_url"], width=150)
+                            st.text(f"{item['filename']}\n{format_google_timestamp(item['creation_time'])}")
+                            if st.button("Open in Google Photos", key=f"open_google_{idx}"):
+                                webbrowser.open_new_tab(item['product_url'])
+                            break
 
 if __name__ == "__main__":
     main()
