@@ -1,4 +1,5 @@
 import os
+from hashlib import md5
 import re
 import pickle
 import json
@@ -86,6 +87,7 @@ def find_similar_images(local_folder,local_files, google_files, threshold=5):
 
     for local_path, local_hash in local_hashes.items():
         for google_path, google_hash in google_hashes.items():
+            print (f"Comparing {local_path} with {google_path}: {local_hash - google_hash}")
             if local_hash - google_hash <= threshold:
                 similar_pairs.append((local_path, google_path,local_hash - google_hash))
     return similar_pairs
@@ -107,15 +109,13 @@ def open_file(filepath):
         print(f"Error opening file: {e}")
 
 def get_local_files(local_folder, year, month):
-    local_files = {}
     local_files_outside_of_time = {}
     local_files_detailed = {}
     for root, dirs, files in os.walk(local_folder):
         for file in files:
             file_path = os.path.join(root, file)
             file_mod_time = datetime.datetime.fromtimestamp(os.path.getmtime(file_path))
-            if file_mod_time.year == year and file_mod_time.month == month:
-                local_files[file_path] = file
+            if file_mod_time.year == year and (file_mod_time.month == month or month == 0):
                 local_files_detailed[file_path] = {
                     "filename": file,
                     "normalized_local_filename" : normalize_filename(file),
@@ -127,13 +127,10 @@ def get_local_files(local_folder, year, month):
                     "match": False}
             else:
                 local_files_outside_of_time[file_path] = file
-    return local_files, local_files_outside_of_time, local_files_detailed
+    return local_files_outside_of_time, local_files_detailed
 
-def get_google_photos(service, year, month, local_filenames_set):
-    google_files = {}
-    google_files_detailed = []
+def get_google_photos(service, year, month):
     google_files_details = {}
-    google_only_files_detailed = []
     next_page_token = None
 
     body = {
@@ -161,19 +158,6 @@ def get_google_photos(service, year, month, local_filenames_set):
             product_url = media_item.get('productUrl', '')
             thumbnail_url = base_url + "=w400-h400"
 
-            google_files_detailed.append({
-                "media_id": media_id,
-                "filename": filename,
-                "creation_time": creation_time,
-                "google_timestamp": format_google_timestamp(creation_time),
-                "mime_type": mime_type,
-                "base_url": base_url,
-                "thumbnail_url": thumbnail_url,
-                "product_url": product_url,
-                "linked_local_filename": None,
-                "match_type": None,
-                "match": None
-            })
             google_files_details[media_id] = { "media_id": media_id,
                 "filename": filename,
                 "normalize_filename": normalize_filename(filename),
@@ -181,43 +165,18 @@ def get_google_photos(service, year, month, local_filenames_set):
                 "google_timestamp": format_google_timestamp(creation_time),
                 "mime_type": mime_type,
                 "base_url": base_url,
-                "thumbnail_url": thumbnail_url,
+                "thumbnail_url": generate_google_thumbnail(product_url,thumbnail_url),
                 "product_url": product_url,
                 "linked_local_filename": None,
                 "match_type": None,
                 "match": False
             }
 
-            google_files[media_id] = filename
-
-            if not creation_time:
-                continue
-
-            try:
-                dt = datetime.datetime.strptime(creation_time, "%Y-%m-%dT%H:%M:%S.%fZ")
-            except ValueError:
-                dt = datetime.datetime.strptime(creation_time, "%Y-%m-%dT%H:%M:%SZ")
-
-            dt = dt.replace(tzinfo=datetime.timezone.utc).astimezone(LOCAL_TZ)
-
-            if dt.year == year and dt.month == month:
-                if normalize_filename(filename) not in local_filenames_set:
-                    google_only_files_detailed.append({
-                        "media_id": media_id,
-                        "filename": filename,
-                        "creation_time": creation_time,
-                        "google_timestamp": format_google_timestamp(creation_time),
-                        "mime_type": mime_type,
-                        "base_url": base_url,
-                        "thumbnail_url": thumbnail_url,
-                        "product_url": product_url
-                    })
-
         next_page_token = results.get('nextPageToken')
         if not next_page_token:
             break
 
-    return google_files, google_only_files_detailed, google_files_detailed, google_files_details
+    return google_files_details
 
 def format_google_timestamp(utc_timestamp):
     try:
@@ -236,7 +195,7 @@ def generate_thumbnail(file_path):
     # For videos, return None so we know to call st.video()
     if ext in ['.mp4', '.mov', '.avi', '.mkv']:
         return f"""
-                    <video width="320" controls>
+                    <video width="150" controls>
                         <source src="file:///{file_path.replace('\\', '/')}" type="video/mp4">
                         Your browser does not support the video tag.
                     </video>
@@ -249,9 +208,16 @@ def generate_thumbnail(file_path):
             buffered = BytesIO()
             image.save(buffered, format="JPEG")
             img_str = base64.b64encode(buffered.getvalue()).decode()
-            return f"<img src='data:image/jpeg;base64,{img_str}' width='150'>"
+            return f"<img src='data:image/jpeg;base64,{img_str}' width='150'  style='border-radius:10px; margin:5px;' >"
     except:
         return "(Preview unavailable)"
+
+def generate_google_thumbnail(product_url, thumbnail_url):
+    return f'''
+            <a href="{product_url}" target="_blank">
+                <img src="{thumbnail_url}" width="150" style="border-radius:10px; margin:5px;" />
+            </a>
+            '''
 
 def clear_all_session():
     for key in list(st.session_state.keys()):
@@ -331,18 +297,16 @@ def main():
 
     local_folder = st.text_input("Enter local folder path:",value=r"E:\Primary\Photos\2024\9_Sep")
     year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=2024)
-    month = st.number_input("Enter month:", min_value=1, max_value=12, value=9)
+    month = st.number_input("Enter month:", min_value=0, max_value=12, value=9)
 
     if st.button("Compare Now") and os.path.exists(local_folder):
         clear_all_session()
         service = authenticate_google_photos()
-        local_files, local_files_outside_of_time, local_files_detailed = get_local_files(local_folder, year, month)
-        print(f"Total local files: {len(local_files)}")
+        local_files_outside_of_time, local_files_detailed = get_local_files(local_folder, year, month)
+        st.text(f"Total local files: {len(local_files_detailed)}")
         print(f"Total local files outside of time : {len(local_files_outside_of_time)}")
-        local_filenames_set = set(normalize_filename(f) for f in local_files.values())
-        google_files, google_only_detailed, google_files_detailed, google_files_details = get_google_photos(service, year, month, local_filenames_set)
-        print(f"Total google files: {len(google_files_detailed)}")
-        print(f"Total google only files: {len(google_only_detailed)}")
+        google_files_details = get_google_photos(service, year, month)
+        st.text(f"Total google files: {len(google_files_details)}")
         
         # Call the function to link files
         link_files_by_match_type(local_files_detailed, google_files_details, "1_Full_Match_FileName_TimeStamp")
@@ -355,47 +319,12 @@ def main():
         link_files_by_match_type(local_files_detailed, google_files_details, "8_Match_NormalizedOnExtraNormalized_FileName")
         link_files_by_match_type(local_files_detailed, google_files_details, "9_Match_MOV_HEIC_FileName_SameDate")
         # After this call, local_files_detailed and google_files_detailed will be updated with the matches.
-
-
-        common_files = {
-            fp: {
-                "filename": f,
-                "thumb_html": generate_thumbnail(fp),
-                "local_timestamp" : format_local_timestamp(fp),
-                **(
-                    {
-                        "google_filename": gmatch["filename"],
-                        "google_thumbnail_url": gmatch["thumbnail_url"],
-                        "google_timestamp": gmatch["google_timestamp"],
-                        "google_product_url": gmatch["product_url"],
-                        "match": f"{format_local_timestamp(fp)}" == f"{gmatch['google_timestamp']}"
-                    } if (gmatch := next(
-                        (item for item in google_files_detailed
-                        if normalize_filename(item["filename"]) == normalize_filename(f)),
-                        None
-                    )) else {}
-                )
-            }
-            for fp, f in local_files.items()
-            if normalize_filename(f) in [normalize_filename(gf) for gf in google_files.values()]
-        }
-
-        local_only_files = {
-            fp: f for fp, f in local_files.items()
-            if normalize_filename(f) not in [normalize_filename(gf) for gf in google_files.values()]
-        }
-
-        st.session_state.local_files = local_files
-        st.session_state.google_only_detailed = google_only_detailed
-        st.session_state.google_files_detailed = google_files_detailed
-        st.session_state.common_files = common_files
-        st.session_state.local_only_files = local_only_files
+        
         st.session_state.local_files_outside_of_time = local_files_outside_of_time
         st.session_state.google_files_details = google_files_details
         st.session_state.local_files_detailed = local_files_detailed
 
-        st.text(f"Total local files: {len(local_files)}")
-        st.text(f"Total google files: {len(google_files_details)}")
+        
         matched_count = sum(1 for data in local_files_detailed.values() if data.get("match"))
         st.write(f"✅ Total matched local files: {matched_count}")
         local_only_count = sum(1 for data in local_files_detailed.values() if data.get("match") is False)
@@ -413,8 +342,8 @@ def main():
     if st.button("Find Visually Similar Images"):
         st.info("Comparing images... Please wait.")
 
-        local_images = [f for f in st.session_state.local_only_files if Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png']]
-        google_images = [f['filename'] for f in st.session_state.google_only_detailed if Path(f['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png']]
+        local_images = [f for f, data in st.session_state.local_files_detailed.items() if data.get("match") is False and Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png']]
+        google_images = [data['filename'] for f, data in st.session_state.google_files_details.items() if data.get("match") is False and Path(data['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png']]
 
         # Show count
         st.write(f"Processing {len(local_images)} local images against {len(google_images)} Google images.")
@@ -460,15 +389,19 @@ def main():
                         st.text(f"{format_local_timestamp(local)}")
                         st.image(local,  width=250)
                     with col2:
-                        for item in st.session_state.google_files_detailed:
+                        for media_id, item in st.session_state.google_files_details.items():
                             if item["filename"] == google:
                                 st.text(f"{item['filename']}")
                                 st.text(f"{item['google_timestamp']}")
                                 match = f"{format_local_timestamp(local)}" == f"{item['google_timestamp']}"
-                                st.image(item["thumbnail_url"], width=250)
-                                if st.button("Open", key=f"open_visual_similar_google_{item['filename']}_{local}"):
-                                    webbrowser.open_new_tab(item['product_url'])
-                                    print("Opening Google Photos URL:", item['product_url'])
+                                #st.image(item["thumbnail_url"], width=250)
+                                st.markdown(
+                                    f"{item['thumbnail_url']}",
+                                    unsafe_allow_html=True
+                                )
+                                #if st.button("Open", key=f"open_visual_similar_google_{item['filename']}_{local}"):
+                                #    webbrowser.open_new_tab(item['product_url'])
+                                #    print("Opening Google Photos URL:", item['product_url'])
                                 break
                         #st.image(google, caption="Google", width=250)
                         #st.text(Path(google).name)
@@ -517,132 +450,6 @@ def main():
                     if st.button("Delete", key=f"delete_local_outside_{idx}"):
                         os.remove(file_path)
                         st.success(f"Deleted {filename}")
-
-    if 'local_only_files' in st.session_state:
-        print('started processing local_only_files')
-        with st.expander(f"📁 Local Only Files ({len(st.session_state.local_only_files)})", expanded=False):
-
-            # Button to move all local-only files
-            if st.button("📂 Move All to 'Local' Subfolder "):
-                local_subfolder = os.path.join(local_folder, "Local")
-                os.makedirs(local_subfolder, exist_ok=True)
-                moved_count = 0
-                for file_path, filename in list(st.session_state.local_only_files.items()):
-                    new_path = os.path.join(local_subfolder, os.path.basename(file_path))
-                    try:
-                        os.rename(file_path, new_path)
-                        moved_count += 1
-                        del st.session_state.local_only_files[file_path]
-                    except Exception as e:
-                        st.error(f"Failed to move {filename}: {str(e)}")
-                st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
-
-            cols = st.columns(4)
-            for idx, (file_path, filename) in enumerate(st.session_state.local_only_files.items()):
-                with cols[idx % 4]:
-                    ext = os.path.splitext(file_path)[1].lower()
-                    if ext in ['.mp4', '.mov', '.avi', '.mkv']:
-                        # Custom HTML video player with fixed width
-                        video_html = f"""
-                        <video width="320" controls>
-                            <source src="file:///{file_path.replace('\\', '/')}" type="video/mp4">
-                            Your browser does not support the video tag.
-                        </video>
-                        """
-                        st.markdown(video_html, unsafe_allow_html=True)
-                    else:
-                        # Render image thumbnail
-                        thumb_html = generate_thumbnail(file_path)
-                        st.markdown(thumb_html, unsafe_allow_html=True)
-
-                    st.text(f"{filename}\n{format_local_timestamp(file_path)}")
-
-                    if st.button("Delete", key=f"delete_local_1_{idx}"):
-                        os.remove(file_path)
-                        st.success(f"Deleted {filename}")
-            print('end processing local_only_files')
-
-    if 'google_only_detailed' in st.session_state:
-        print('started processing google only files-1')
-        with st.expander(f"☁️ Google Only Files ({len(st.session_state.google_only_detailed)})", expanded=False):
-
-            print('started processing google only files')
-            if st.button("📥 Open All in New Tabs for Manual Download"):
-                for item in st.session_state.google_only_detailed:
-                    webbrowser.open_new_tab(item['product_url'])
-                st.success("Opened all Google-only files in new browser tabs.")
-
-            # Button to download all Google-only files
-            if st.button("📥 Download All to 'Google_Only' Subfolder"):
-                print('started downloading google only files')
-                download_folder = os.path.join(local_folder, "Google_Only")
-                os.makedirs(download_folder, exist_ok=True)
-                downloaded_count = 0
-
-                for item in st.session_state.google_only_detailed:
-                    download_url = item['base_url'] + "=d"
-                    save_path = os.path.join(download_folder, item['filename'])
-                    print('Downloading:', download_url, 'to', save_path)
-                    try:
-                        response = requests.get(download_url)
-                        if response.status_code == 200:
-                            with open(save_path, 'wb') as f:
-                                f.write(response.content)
-                            downloaded_count += 1
-                        else:
-                            st.error(f"Failed to download {item['filename']}")
-                    except Exception as e:
-                        st.error(f"Error downloading {item['filename']}: {str(e)}")
-
-                st.success(f"Downloaded {downloaded_count} file(s) to '{download_folder}'")
-                script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
-                run_custom_powershell_script(script_path, download_folder)
-                st.success(f"Powershell script executed on 'Google_Only' folder to fix the dates.")
-
-            cols = st.columns(4)
-            for idx, item in enumerate(st.session_state.google_only_detailed):
-                with cols[idx % 4]:
-                    st.image(item["thumbnail_url"], width=150)
-                    st.text(f"{item['filename']}\n{item['google_timestamp']}")
-                    if st.button("Open", key=f"open_google_1_{idx}"):
-                        webbrowser.open_new_tab(item['product_url'])
-            print('end processing google only files')
-
-    if 'common_files' in st.session_state:
-        with st.expander(f"🔁 Common Files ({len(st.session_state.common_files)})", expanded=False):
-            filter_option = st.selectbox(
-                "Filter by match result:",
-                options=["All", "Matched", "Not Matched"],
-                index=0
-            )
-            for idx, (file_path, data) in enumerate(st.session_state.common_files.items()):
-                filename = data["filename"]
-                match = data["match"]
-
-                if filter_option == "Matched" and not match:
-                    continue
-                elif filter_option == "Not Matched" and match:
-                    continue
-
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    st.markdown("**Local**")
-                    st.markdown(data["thumb_html"], unsafe_allow_html=True)
-                    st.text(f"{filename}\n{data['local_timestamp']}")
-                    if st.button(f"Open File_{file_path}"):
-                        open_file(file_path)
-                with col2:
-                    st.markdown("**Google**")
-                    st.image(data["google_thumbnail_url"], width=150)
-                    st.text(f"{data['google_filename']}\n{data['google_timestamp']}")        
-                    if st.button("Open in Google Photos", key=f"open_common_google_{idx}"):
-                        webbrowser.open_new_tab(data['google_product_url'])
-                with col3:
-                    #st.text(f"Match: {data['match_type']}")
-                    if match:
-                        st.text(f"✅ Match found")
-                    else:
-                        st.text(f"❌ No match found")
 
     if 'local_files_detailed' in st.session_state:
         with st.expander(f"🔁 Local only Files - {st.session_state.local_only_count}", expanded=False):
@@ -742,10 +549,12 @@ def main():
             }
             for idx, (media_id, data) in enumerate(google_only_files.items()):
                 with cols[idx % 4]:
-                    st.image(data["thumbnail_url"], width=150)
+                    st.markdown(
+                            f"{data['thumbnail_url']}",
+                            unsafe_allow_html=True
+                        )
+                    #st.image(data["thumbnail_url"], width=150)
                     st.text(f"{data['filename']}\n{data['google_timestamp']}")
-                    if st.button("Open", key=f"open_google_{idx}"):
-                        webbrowser.open_new_tab(data['product_url'])
             print('end processing google only files')
 
     if 'local_files_detailed' in st.session_state and 'google_files_details' in st.session_state:
@@ -777,23 +586,35 @@ def main():
                 google_data = google_files_details.get(google_media_id)
 
                 if google_data:
-                    col1, col2, col3 = st.columns([3, 3, 1])
+                    col1, col2, col3 = st.columns(3)
                     
                     with col1:
-                        st.markdown("**🖼️ Local File**")
-                        st.text(f"Name: {local_data['filename']}")
-                        st.text(f"Time: {local_data['local_timestamp']}")
-                        st.markdown(local_data['thumb_html'], unsafe_allow_html=True)
+                        st.markdown("**Local**")
+                        st.markdown(local_data["thumb_html"], unsafe_allow_html=True)
+                        open_key = md5(local_path.encode()).hexdigest()
+                        st.text(f"{local_data['local_timestamp']}")
+                        if st.button(f"{local_data['filename']}", key=f"open_{open_key}", help="Open local file", on_click=open_file, args=(local_path,)):
+                            pass
+                        
+                        #if st.button(f"Open File_{local_data['filename']}"):
+                            #open_file(local_path)
                     
                     with col2:
-                        st.markdown("**📸 Google File**")
-                        st.text(f"Name: {google_data['filename']}")
-                        st.text(f"Time: {google_data['google_timestamp']}")
-                        st.markdown(f'<img src="{google_data["thumbnail_url"]}" width="160" />', unsafe_allow_html=True)
+                        st.markdown("**Google**")
+                        st.markdown(
+                            f"{google_data['thumbnail_url']}",
+                            unsafe_allow_html=True
+                        )
+                        #st.image(google_data["thumbnail_url"], width=150)
+                        st.text(f"{google_data['google_timestamp']}")
+                        st.text(f"{google_data['filename']}")
+                        
 
                     with col3:
-                        st.markdown("**🔖 Match Info**")
-                        st.text(f"Match: {local_data.get('match_type')}")
+                        if "TimeStamp" in local_data.get('match_type'):
+                            st.text(f"✅ {local_data.get('match_type')}")
+                        else:
+                            st.text(f"🟡 {local_data.get('match_type')}")
 
 if __name__ == "__main__":
     main()
