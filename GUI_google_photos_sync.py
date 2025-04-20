@@ -1,4 +1,5 @@
 import os
+import shutil
 from hashlib import md5
 import re
 import pickle
@@ -90,8 +91,31 @@ def find_similar_images(local_folder,local_files, google_files, threshold=5):
             print (f"Comparing {local_path} with {google_path}: {local_hash - google_hash}")
             if local_hash - google_hash <= threshold:
                 similar_pairs.append((local_path, google_path,local_hash - google_hash))
+            elif (format_local_timestamp(local_path) == format_local_timestamp(os.path.join(local_folder, "Google_Only", google_path))):
+                similar_pairs.append((local_path, google_path,-1))
     return similar_pairs
 
+def is_uuid_filename(filename):
+    name = Path(filename).stem
+    uuid_pattern = re.compile(
+        r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+        re.IGNORECASE  # <-- This makes the match case-insensitive
+    )
+    return bool(uuid_pattern.match(name))
+
+def find_similar_whatsapp(local_folder,local_files_detailed, google_files_details, similar_images):
+    #print('Is UUID ',is_uuid_filename('A997D59C-6772-4FC3-ACE0-FE1BB6BEB520.jpg'))
+    local_files_except_images = [(f, data["local_timestamp"]) for f, data in local_files_detailed.items() if data.get("match") is False and not Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png'] and not Path(f).name.startswith("IMG_")]
+    print('local_files_except_images', local_files_except_images)
+    google_files_except_images = [(data['filename'], data["google_timestamp"]) for f, data in google_files_details.items() if data.get("match") is False and not Path(data['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png'] and is_uuid_filename(data['filename'])]
+    print('google_files_except_images', google_files_except_images)
+
+    for local_file, local_timestamp in local_files_except_images:
+        for google_file, google_timestamp in google_files_except_images:
+            #print('comparing ',local_file, local_timestamp, google_file, google_timestamp)  
+            if (local_timestamp == google_timestamp and Path(local_file).suffix.lower() == Path(google_file).suffix.lower()):
+                similar_images.append((local_file, local_file,-1))
+    return similar_images
 
 def normalize_filename(filename):
     base_name, _ = os.path.splitext(filename.lower())
@@ -108,10 +132,86 @@ def open_file(filepath):
     except Exception as e:
         print(f"Error opening file: {e}")
 
+MONTH_MAP = {
+    '1_Jan': 1, '2_Feb': 2, '3_Mar': 3, '4_Apr': 4,
+    '5_May': 5, '6_Jun': 6, '7_Jul': 7, '8_Aug': 8,
+    '9_Sep': 9, '10_Oct': 10, '11_Nov': 11, '12_Dec': 12
+}
+
+def check_local_files_month_year_match(base_folder, target_year):
+    out_of_match = []
+
+    for root, _, files in os.walk(base_folder):
+        folder_name = os.path.basename(root)
+        expected_month = MONTH_MAP.get(folder_name, None)
+
+        for file in files:
+            file_path = os.path.join(root, file)
+            try:
+                mtime = os.path.getmtime(file_path)
+                dt = datetime.datetime.fromtimestamp(mtime)
+                file_year = dt.year
+                file_month = dt.month
+
+                if file_year == target_year:
+                    if expected_month and file_month != expected_month:
+                        out_of_match.append({
+                            'file_path': file_path,
+                            'actual_year': file_year,
+                            'actual_month': file_month,
+                            'expected_month': expected_month
+                        })
+                else:
+                    out_of_match.append({
+                        'file_path': file_path,
+                        'actual_year': file_year,
+                        'actual_month': file_month,
+                        'expected_month': expected_month
+                    })
+
+            except Exception as e:
+                print(f"Error processing {file_path}: {e}")
+
+    # Show mismatched files
+    if out_of_match:
+        print("\n⚠️ Out-of-Match Files:")
+    else:
+        print("✅ All files are in correct year/month folders.")
+
+    return out_of_match
+
+MONTH_REVERSE_MAP = {v: k for k, v in MONTH_MAP.items()}
+
+def move_out_of_match_files(out_of_match, destination_root):
+    for entry in out_of_match:
+        src = entry['file_path']
+        year = entry['actual_year']
+        month = entry['actual_month']
+        month_folder = MONTH_REVERSE_MAP.get(month, f"{month:02d}_Unknown")
+        dest_dir = os.path.join(destination_root, str(year), month_folder)
+
+        os.makedirs(dest_dir, exist_ok=True)
+        filename = os.path.basename(src)
+        dest_path = os.path.join(dest_dir, filename)
+
+        # Avoid overwrite
+        counter = 1
+        while os.path.exists(dest_path):
+            base, ext = os.path.splitext(filename)
+            dest_path = os.path.join(dest_dir, f"{base}_{counter}{ext}")
+            print(f"File already exists. Renaming to {dest_path}")
+            counter += 1
+
+        shutil.move(src, dest_path)
+
 def get_local_files(local_folder, year, month):
     local_files_outside_of_time = {}
     local_files_detailed = {}
     for root, dirs, files in os.walk(local_folder):
+        # Skip processing if the current root contains "Google_Only"
+        if "Google_Only" in root.split(os.sep):
+            continue
+
         for file in files:
             file_path = os.path.join(root, file)
             file_mod_time = datetime.datetime.fromtimestamp(os.path.getmtime(file_path))
@@ -218,6 +318,12 @@ def generate_google_thumbnail(product_url, thumbnail_url):
                 <img src="{thumbnail_url}" width="150" style="border-radius:10px; margin:5px;" />
             </a>
             '''
+def generate_deleted_thumbnail_html():
+    return """
+    <div style="width: 120px; height: 120px; background-color: #ffe6e6; border: 2px dashed #ff4d4d; display: flex; align-items: center; justify-content: center; font-weight: bold; color: #cc0000; font-size: 12px; border-radius: 8px;">
+        DELETED
+    </div>
+    """
 
 def clear_all_session():
     for key in list(st.session_state.keys()):
@@ -299,14 +405,47 @@ def main():
     year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=2024)
     month = st.number_input("Enter month:", min_value=0, max_value=12, value=9)
 
+    if st.button("Local files month wise organizing") and os.path.exists(local_folder):
+        clear_all_session()
+        out_of_match = check_local_files_month_year_match(local_folder, year)
+        if out_of_match:
+            st.session_state.out_of_match = out_of_match
+            st.warning("⚠️ Some files are out of the expected year/month folder structure.")
+    
+    if 'out_of_match' in st.session_state:
+        with st.expander(f"📁 Out of Match Month/Year Files ({len(st.session_state.out_of_match)})", expanded=False):
+            if st.button("🚚 Move mismatched files to TO_BE_MOVED for manual check"):
+                move_dir = os.path.join(local_folder, "TO_BE_MOVED")
+                move_out_of_match_files(st.session_state.out_of_match, move_dir)
+                st.success(f"✅ Moved {len(st.session_state['out_of_match'])} files to: {move_dir}")
+                st.session_state["mismatches"] = []
+
+            if st.button("▶️ Run PowerShell Script on TO_BE_MOVED Folder "):
+                script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+                move_dir = os.path.join(local_folder, "TO_BE_MOVED")
+                run_custom_powershell_script(script_path, move_dir)
+
+            for entry in st.session_state.out_of_match:
+                col1, col2 = st.columns(2)
+                with col1:
+                    #st.text(entry['file_path'])
+                    st.markdown(generate_thumbnail(entry['file_path']), unsafe_allow_html=True)
+                    open_key = md5(entry['file_path'].encode()).hexdigest()
+                    if st.button(f"{entry['file_path']}", key=f"open_{open_key}", help="Open local file", on_click=open_file, args=(entry['file_path'],)):
+                        pass
+                with col2:
+                    st.text(f"Actual: {entry['actual_year']}/{entry['actual_month']:02d}")
+                    st.text(f"Expected: {year}/{entry['expected_month']}")
+
+
     if st.button("Compare Now") and os.path.exists(local_folder):
         clear_all_session()
         service = authenticate_google_photos()
         local_files_outside_of_time, local_files_detailed = get_local_files(local_folder, year, month)
-        st.text(f"Total local files: {len(local_files_detailed)}")
-        print(f"Total local files outside of time : {len(local_files_outside_of_time)}")
+        st.text(f"✅ Total local files: {len(local_files_detailed)}")
+        st.text(f"✅ Total local files outside of time : {len(local_files_outside_of_time)}")
         google_files_details = get_google_photos(service, year, month)
-        st.text(f"Total google files: {len(google_files_details)}")
+        st.text(f"✅ Total google files: {len(google_files_details)}")
         
         # Call the function to link files
         link_files_by_match_type(local_files_detailed, google_files_details, "1_Full_Match_FileName_TimeStamp")
@@ -338,6 +477,74 @@ def main():
 
         st.success("Comparison complete!")
 
+    if st.button("IMG_E vs IMG_ on Local Only files") and os.path.exists(local_folder):
+        st.info("Comparing IMG_E vs IMG_ on local only files... Please wait.")
+
+        #Look at all other files 
+        # Files that start with "IMG_E" and have no match
+        local_img_e_files = [
+            (f, Path(f).name.replace("IMG_E","IMG_"), data["local_timestamp"])
+            for f, data in st.session_state.local_files_detailed.items()
+            if data.get("match") is False and Path(f).name.startswith("IMG_E")
+        ]
+
+        # Files that start with "IMG_" but NOT "IMG_E"
+        local_img_files = [
+            (f, Path(f).name, data["local_timestamp"])
+            for f, data in st.session_state.local_files_detailed.items()
+            if Path(f).name.startswith("IMG_") and not Path(f).name.startswith("IMG_E")
+        ]
+        similar_images = []
+        for f_edited, f_edited_name, timestamp_edited in local_img_e_files:
+            for f, f_name, timestamp in local_img_files:
+                if timestamp_edited == timestamp and f_edited_name == f_name:
+                    edited_size = os.path.getsize(f_edited)
+                    size = os.path.getsize(f)
+                    if( edited_size > size):
+                        similar_images.append((f_edited, f, -2))
+                    elif edited_size < size:
+                        similar_images.append((f_edited, f, -3))
+                    else:
+                        similar_images.append((f_edited, f, -4))
+                    break
+        local_subfolder = os.path.join(local_folder, "IMG_E_TO_BE_DELETED")
+        if similar_images: 
+            os.makedirs(local_subfolder, exist_ok=True)
+        for local_e, local, distance in similar_images:
+            moved_count = 0
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.text(Path(local_e).name)
+                st.text(f"{format_local_timestamp(local_e)}")
+                try:
+                    st.image(local_e,  width=250)
+                except Exception as e:
+                    st.text('No preview available')
+            with col2:
+                st.text(Path(local).name)
+                st.text(f"{format_local_timestamp(local)}")
+                try:
+                    st.image(local,  width=250)
+                except Exception as e:
+                    st.text('No preview available')
+            with col3:
+                st.text(f"Distance: {distance}") 
+            with col4:
+                if distance == -2:
+                    st.text(f"❌  IMG_E file is larger than IMG File")
+                elif distance == -3:
+                    st.text(f"🟡  IMG_E file is smaller than IMG file")
+                elif distance == -4:
+                    st.text(f"✅ IMG_E file is same size as IMG file")
+            
+            new_path = os.path.join(local_subfolder, os.path.basename(local_e))
+            try:
+                os.rename(local_e, new_path)
+                moved_count += 1
+            except Exception as e:
+                st.error(f"Failed to move {local_e}: {str(e)}")
+        st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
+
     # Add button to trigger comparison
     if st.button("Find Visually Similar Images"):
         st.info("Comparing images... Please wait.")
@@ -347,8 +554,8 @@ def main():
 
         # Show count
         st.write(f"Processing {len(local_images)} local images against {len(google_images)} Google images.")
-
-        similar_images = find_similar_images(local_folder,local_images, google_images)
+        similar_images = find_similar_images(local_folder,local_images, google_images)       
+        similar_images = find_similar_whatsapp(local_folder,st.session_state.local_files_detailed, st.session_state.google_files_details, similar_images)
         st.session_state.similar_images = similar_images
 
     if st.button("▶️ Run PowerShell Script on Folder"):
@@ -409,9 +616,15 @@ def main():
                         st.text(f"Distance: {distance}") 
                     with col4:
                         if match:
-                            st.text(f"✅ Match found")
+                                if distance == -1:
+                                    st.text(f"🟡  Only Filestamp match found")
+                                else:
+                                    st.text(f"✅ Visual Match found")
                         else:
-                            st.text(f"❌ No match found")
+                            if distance == -1:
+                                st.text(f"❌❌ Mismatch with google local timestamp and google url timestamp, only local filestamp match found")
+                            else:
+                                st.text(f"🟡 No Timestamp match found")
             else:
                 st.warning("No visually similar images found.")
 
@@ -432,6 +645,9 @@ def main():
                     except Exception as e:
                         st.error(f"Failed to move {filename}: {str(e)}")
                 st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
+                script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+                run_custom_powershell_script(script_path, local_subfolder)
+                st.success(f"Powershell script executed on 'LocalOutside' folder to fix the dates.")
 
             cols = st.columns(4)
             for idx, (file_path, filename) in enumerate(st.session_state.local_files_outside_of_time.items()):
@@ -470,11 +686,16 @@ def main():
                     try:
                         os.rename(file_path, new_path)
                         moved_count += 1
-                        del st.session_state.local_only_files[file_path]
+                        local_files_detailed[new_path] = local_files_detailed[file_path]
+                        local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path)
+                        del local_files_detailed[file_path]
                     except Exception as e:
-                        st.error(f"Failed to move {data[filename]}: {str(e)}")
+                        st.error(f"Failed to move {file_path}: {str(e)}")
                 st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
-            
+                #script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+                #run_custom_powershell_script(script_path, local_subfolder)
+                #st.success(f"Powershell script executed on 'Local' folder to fix the dates.")
+
             local_files_detailed = st.session_state['local_files_detailed']
             local_only_files = {
                 path: data
@@ -489,7 +710,11 @@ def main():
                     st.text(f"{data["filename"]}\n{data["local_timestamp"]}")
                     if st.button("Delete", key=f"delete_local_{idx}"):
                         os.remove(file_path)
+                        print(f"Deleted {data["filename"]}")
+                        local_files_detailed[file_path]['thumb_html'] = generate_deleted_thumbnail_html()
                         st.success(f"Deleted {data["filename"]}")
+                        
+                    
             print('end processing local_only_files')
 
     if 'google_files_details' in st.session_state:
@@ -523,7 +748,7 @@ def main():
                 for path, data in list(google_only_files.items()):
                     download_url = data['base_url'] + "=d"
                     save_path = os.path.join(download_folder, data['filename'])
-                    print('Downloading:', download_url, 'to', save_path)
+                    print('Downloading to ',save_path)
                     try:
                         response = requests.get(download_url)
                         if response.status_code == 200:
