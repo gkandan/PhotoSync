@@ -105,16 +105,20 @@ def is_uuid_filename(filename):
 
 def find_similar_whatsapp(local_folder,local_files_detailed, google_files_details, similar_images):
     #print('Is UUID ',is_uuid_filename('A997D59C-6772-4FC3-ACE0-FE1BB6BEB520.jpg'))
-    local_files_except_images = [(f, data["local_timestamp"]) for f, data in local_files_detailed.items() if data.get("match") is False and not Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png'] and not Path(f).name.startswith("IMG_")]
+    local_files_except_images = [(f, data["local_timestamp"]) for f, data in local_files_detailed.items() if data.get("match") is False 
+                                 #and not Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png'] 
+                                 and not Path(f).name.startswith("IMG_")]
     print('local_files_except_images', local_files_except_images)
-    google_files_except_images = [(data['filename'], data["google_timestamp"]) for f, data in google_files_details.items() if data.get("match") is False and not Path(data['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png'] and is_uuid_filename(data['filename'])]
+    google_files_except_images = [(data['filename'], data["google_timestamp"]) for f, data in google_files_details.items() if data.get("match") is False 
+                                  #and not Path(data['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png'] 
+                                  and is_uuid_filename(data['filename'])]
     print('google_files_except_images', google_files_except_images)
 
     for local_file, local_timestamp in local_files_except_images:
         for google_file, google_timestamp in google_files_except_images:
             #print('comparing ',local_file, local_timestamp, google_file, google_timestamp)  
             if (local_timestamp == google_timestamp and Path(local_file).suffix.lower() == Path(google_file).suffix.lower()):
-                similar_images.append((local_file, local_file,-1))
+                similar_images.append((local_file, google_file,-1))
     return similar_images
 
 def normalize_filename(filename):
@@ -209,7 +213,7 @@ def get_local_files(local_folder, year, month):
     local_files_detailed = {}
     for root, dirs, files in os.walk(local_folder):
         # Skip processing if the current root contains "Google_Only"
-        if "Google_Only" in root.split(os.sep):
+        if "Google_Only" in root.split(os.sep) or "IgnoreLocal" in root.split(os.sep):
             continue
 
         for file in files:
@@ -291,6 +295,7 @@ def format_local_timestamp(path):
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 def generate_thumbnail(file_path):
+    #return ""
     ext = os.path.splitext(file_path)[1].lower()
     # For videos, return None so we know to call st.video()
     if ext in ['.mp4', '.mov', '.avi', '.mkv']:
@@ -335,7 +340,7 @@ def extra_normalize_filename(filename):
     cleaned_base = re.sub(r"\s*\(\d+\)$", "", base)
     return f"{cleaned_base}{ext}"
 
-def link_files_by_match_type(local_files_detailed, google_files_detailed, match_type):
+def link_files_by_match_type(local_files_detailed, google_files_detailed, match_type, SEARCH_ONLYON_UNMATCHED=True):
     match_count = 0
     
     # Define match conditions based on the match_type parameter
@@ -368,6 +373,11 @@ def link_files_by_match_type(local_files_detailed, google_files_detailed, match_
             normalize_filename(local["extra_normalized_local_filename"]) == google["normalize_filename"] and 
             local["filename"].endswith(('.mov', '.MOV')) and google["filename"].endswith(('.heic', '.HEIC')) and
             local["local_timestamp"][:10] == google["google_timestamp"][:10]
+        ),
+        "10_Match_MOV_HEIC_FileName_SameMonth": lambda local, google: (
+            normalize_filename(local["extra_normalized_local_filename"]) == google["normalize_filename"] and 
+            local["filename"].endswith(('.mov', '.MOV')) and google["filename"].endswith(('.heic', '.HEIC')) and
+            local["local_timestamp"][:7] == google["google_timestamp"][:7]
         )
     }
 
@@ -379,7 +389,7 @@ def link_files_by_match_type(local_files_detailed, google_files_detailed, match_
         if local_data["match_type"] is None:  # Only process unmatched local files
             for media_id, google_data in google_files_detailed.items():
                 # Only process unmatched Google files except for 9_Match_MOV_HEIC_FileName_SameDate
-                if google_data["match_type"] is None or match_type == "9_Match_MOV_HEIC_FileName_SameDate":  
+                if google_data["match_type"] is None or  not SEARCH_ONLYON_UNMATCHED:  
                     # Apply the corresponding match condition
                     if match_conditions[match_type](local_data, google_data):
                         # Link them
@@ -387,7 +397,7 @@ def link_files_by_match_type(local_files_detailed, google_files_detailed, match_
                         local_files_detailed[local_path]["match_type"] = match_type
                         local_files_detailed[local_path]["match"] = True
 
-                        if not match_type == "9_Match_MOV_HEIC_FileName_Timestamp":
+                        if SEARCH_ONLYON_UNMATCHED:
                             google_files_detailed[media_id]["linked_local_filename"] = local_data["filename"]
                             google_files_detailed[media_id]["match_type"] = match_type
                             google_files_detailed[media_id]["match"] = True
@@ -401,9 +411,9 @@ def main():
     st.set_page_config(layout="wide")
     st.title("📸 Google Photos Sync Dashboard")
 
-    local_folder = st.text_input("Enter local folder path:",value=r"E:\Primary\Photos\2024\9_Sep")
+    local_folder = st.text_input("Enter local folder path:",value=r"E:\Primary\Photos\2024\7_Jul")
     year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=2024)
-    month = st.number_input("Enter month:", min_value=0, max_value=12, value=9)
+    month = st.number_input("Enter month:", min_value=0, max_value=12, value=7)
 
     if st.button("Local files month wise organizing") and os.path.exists(local_folder):
         clear_all_session()
@@ -456,7 +466,8 @@ def main():
         link_files_by_match_type(local_files_detailed, google_files_details, "6_Match_ExtraFileName")
         link_files_by_match_type(local_files_detailed, google_files_details, "7_Match_NormalizedFileName")
         link_files_by_match_type(local_files_detailed, google_files_details, "8_Match_NormalizedOnExtraNormalized_FileName")
-        link_files_by_match_type(local_files_detailed, google_files_details, "9_Match_MOV_HEIC_FileName_SameDate")
+        link_files_by_match_type(local_files_detailed, google_files_details, "9_Match_MOV_HEIC_FileName_SameDate", SEARCH_ONLYON_UNMATCHED=False)
+        link_files_by_match_type(local_files_detailed, google_files_details, "10_Match_MOV_HEIC_FileName_SameMonth", SEARCH_ONLYON_UNMATCHED=False)
         # After this call, local_files_detailed and google_files_detailed will be updated with the matches.
         
         st.session_state.local_files_outside_of_time = local_files_outside_of_time
@@ -508,10 +519,10 @@ def main():
                         similar_images.append((f_edited, f, -4))
                     break
         local_subfolder = os.path.join(local_folder, "IMG_E_TO_BE_DELETED")
+        moved_count = 0
         if similar_images: 
             os.makedirs(local_subfolder, exist_ok=True)
         for local_e, local, distance in similar_images:
-            moved_count = 0
             col1, col2, col3, col4 = st.columns(4)
             with col1:
                 st.text(Path(local_e).name)
@@ -628,6 +639,7 @@ def main():
             else:
                 st.warning("No visually similar images found.")
 
+    
     if 'local_files_outside_of_time' in st.session_state:
         with st.expander(f"📁 Local Files Outside Time Interval ({len(st.session_state.local_files_outside_of_time)})", expanded=False):
 
@@ -688,6 +700,30 @@ def main():
                         moved_count += 1
                         local_files_detailed[new_path] = local_files_detailed[file_path]
                         local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path)
+                        del local_files_detailed[file_path]
+                    except Exception as e:
+                        st.error(f"Failed to move {file_path}: {str(e)}")
+                st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
+                #script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+                #run_custom_powershell_script(script_path, local_subfolder)
+                #st.success(f"Powershell script executed on 'Local' folder to fix the dates.")
+            if st.button("📂 Move All to 'IgnoreLocalOnly' Subfolder"):
+                local_subfolder = os.path.join(local_folder, "IgnoreLocal")
+                os.makedirs(local_subfolder, exist_ok=True)
+                moved_count = 0
+                local_files_detailed = st.session_state['local_files_detailed']
+                local_only_files = {
+                    path: data
+                    for path, data in local_files_detailed.items()
+                    if not data.get("match", False)
+                }
+                for file_path, data in list(local_only_files.items()):
+                    new_path = os.path.join(local_subfolder, os.path.basename(file_path))
+                    try:
+                        os.rename(file_path, new_path)
+                        moved_count += 1
+                        #local_files_detailed[new_path] = local_files_detailed[file_path]
+                        #local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path)
                         del local_files_detailed[file_path]
                     except Exception as e:
                         st.error(f"Failed to move {file_path}: {str(e)}")
@@ -761,9 +797,9 @@ def main():
                         st.error(f"Error downloading {data['filename']}: {str(e)}")
 
                 st.success(f"Downloaded {downloaded_count} file(s) to '{download_folder}'")
-                script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
-                run_custom_powershell_script(script_path, download_folder)
-                st.success(f"Powershell script executed on 'Google_Only' folder to fix the dates.")
+                #script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+                #run_custom_powershell_script(script_path, download_folder)
+                #st.success(f"Powershell script executed on 'Google_Only' folder to fix the dates.")
 
             cols = st.columns(4)
             google_files_details = st.session_state['google_files_details']
@@ -784,7 +820,6 @@ def main():
 
     if 'local_files_detailed' in st.session_state and 'google_files_details' in st.session_state:
         with st.expander(f"🔁 Common Files (Matched Only) - {st.session_state.matched_count}", expanded=False):
-
             local_files_detailed = st.session_state['local_files_detailed']
             google_files_details = st.session_state['google_files_details']
 
