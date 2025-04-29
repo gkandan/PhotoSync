@@ -1,7 +1,10 @@
 import os
+import io
+import time
 import shutil
 from hashlib import md5
 import re
+from pillow_heif import register_heif_opener
 import pickle
 import json
 import datetime
@@ -21,11 +24,16 @@ import webbrowser
 import requests 
 import subprocess
 import platform
+import json
+import re
 
+register_heif_opener()
 
 SCOPES = ['https://www.googleapis.com/auth/photoslibrary']
 CREDENTIALS_PATH = 'credentials.json'
 TOKEN_PATH = 'token.pickle'
+CACHE_THUMBHTML = False
+SHOW_HEIC = False
 
 LOCAL_TZ = get_localzone()
 
@@ -61,6 +69,17 @@ def run_custom_powershell_script(script_path, folder_path):
     except Exception as e:
         st.error(f"⚠️ Unexpected error: {e}")
 
+def fix_invalid_heic(file_path):
+    # Create a temporary fixed version
+    fixed_path = os.path.splitext(file_path)[0] + "_fixed.heic"
+    try:
+        subprocess.run(['magick', file_path, fixed_path], check=True)
+        print(f"Re-encoded {file_path} into valid HEIC: {fixed_path}")
+        return fixed_path
+    except Exception as e:
+        print(f"Failed to re-encode {file_path}: {e}")
+        return None
+    
 def get_image_hash(image_path):
     try:
         with Image.open(image_path) as img:
@@ -69,9 +88,10 @@ def get_image_hash(image_path):
         print(f"Error processing image {image_path}: {e}")
         return None
 
-def find_similar_images(local_folder,local_files, google_files, threshold=5):
+def find_similar_images(local_folder,local_files, google_files, year,threshold=5):
     similar_pairs = []
     local_hashes = {}
+    google_folder = r"E:\Primary\GooglePhotos\Extracted\Takeout\Google Photos\Photos from "+str(year)
     for f in local_files:
         h = get_image_hash(f)
         if h:
@@ -79,7 +99,8 @@ def find_similar_images(local_folder,local_files, google_files, threshold=5):
 
     google_hashes = {}
     for f in google_files:
-        path = os.path.join(local_folder, "Google_Only", f)
+        #path = os.path.join(local_folder, "Google_Only", f)
+        path = os.path.join(google_folder, f)
         h = get_image_hash(path)
         if h:
             google_hashes[f] = h
@@ -91,7 +112,7 @@ def find_similar_images(local_folder,local_files, google_files, threshold=5):
             print (f"Comparing {local_path} with {google_path}: {local_hash - google_hash}")
             if local_hash - google_hash <= threshold:
                 similar_pairs.append((local_path, google_path,local_hash - google_hash))
-            elif (format_local_timestamp(local_path) == format_local_timestamp(os.path.join(local_folder, "Google_Only", google_path))):
+            elif (format_local_timestamp(local_path) == format_local_timestamp(os.path.join(google_folder, google_path))):
                 similar_pairs.append((local_path, google_path,-1))
     return similar_pairs
 
@@ -141,6 +162,8 @@ MONTH_MAP = {
     '5_May': 5, '6_Jun': 6, '7_Jul': 7, '8_Aug': 8,
     '9_Sep': 9, '10_Oct': 10, '11_Nov': 11, '12_Dec': 12
 }
+
+REVERSE_MONTH_MAP = {v: k for k, v in MONTH_MAP.items()}
 
 def check_local_files_month_year_match(base_folder, target_year):
     out_of_match = []
@@ -219,12 +242,12 @@ def get_local_files(local_folder, year, month):
         for file in files:
             file_path = os.path.join(root, file)
             file_mod_time = datetime.datetime.fromtimestamp(os.path.getmtime(file_path))
-            if file_mod_time.year == year and (file_mod_time.month == month or month == 0):
+            if "IncludeLocal" in root.split(os.sep) or (file_mod_time.year == year and (file_mod_time.month == month or month == 0)):
                 local_files_detailed[file_path] = {
                     "filename": file,
                     "normalized_local_filename" : normalize_filename(file),
                     "extra_normalized_local_filename" : extra_normalize_filename(file),
-                    "thumb_html": generate_thumbnail(file_path),
+                    "thumb_html": generate_thumbnail(file_path) if CACHE_THUMBHTML else "No Caching",
                     "local_timestamp": format_local_timestamp(file_path),
                     "linked_google_mediaid": None,
                     "match_type": None,
@@ -294,6 +317,28 @@ def format_local_timestamp(path):
     dt = datetime.datetime.fromtimestamp(os.path.getmtime(path)).astimezone(LOCAL_TZ)
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
+def get_metadata_filename(file_name):
+    base, ext = os.path.splitext(file_name)  # "IMG_2004(1)", ".HEIC"
+
+    # UUID pattern: 8-4-4-4-12 hex characters (like a1b2c3d4-e5f6-7890-abcd-1234567890ab)
+    uuid_pattern = r'^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
+
+    if re.match(uuid_pattern, base):
+        # If it's a UUID
+        metadata_filename = f"{base}{ext}.suppl.json"
+    else:
+        # Check if (1) or similar exists
+        match = re.search(r'\(\d+\)$', base)
+        if match:
+            index = match.start()
+            new_base = base[:index]  # "IMG_2004"
+            number = base[index:]    # "(1)"
+            metadata_filename = f"{new_base}{ext}.supplemental-metadata{number}.json"
+        else:
+            metadata_filename = f"{base}{ext}.supplemental-metadata.json"
+
+    return metadata_filename
+
 def generate_thumbnail(file_path):
     #return ""
     ext = os.path.splitext(file_path)[1].lower()
@@ -317,12 +362,54 @@ def generate_thumbnail(file_path):
     except:
         return "(Preview unavailable)"
 
+def get_heic_thumbnail(file_path, thumbnail_size=(150, 150)):
+    image = Image.open(file_path)
+    image.thumbnail(thumbnail_size)
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+    return buf.getvalue()
+
 def generate_google_thumbnail(product_url, thumbnail_url):
     return f'''
             <a href="{product_url}" target="_blank">
                 <img src="{thumbnail_url}" width="150" style="border-radius:10px; margin:5px;" />
             </a>
             '''
+def showThumnail(st, file_path):
+    #st.markdown("Preview not available", unsafe_allow_html=True)
+    #return ""
+    SHOW_HEIC = st.session_state.SHOW_HEIC
+    try:
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext in ['.mp4', '.mov', '.avi', '.mkv']:
+            st.markdown(
+                """
+                <style>
+                video.stVideo {
+                    width: 150px !important;
+                    height: auto !important;
+                    border-radius: 8px;
+                }
+                </style>
+                """,
+                unsafe_allow_html=True
+            )
+            # Display the video
+            st.video(file_path, format="video/mp4")
+        elif ext in ['.heic'] and SHOW_HEIC:
+            try:
+                thumb_bytes = get_heic_thumbnail(file_path)
+                st.image(thumb_bytes, width=150)
+            except Exception as e:
+                st.error(f"Error: {e}")
+            #st.markdown(generate_thumbnail(file_path), unsafe_allow_html=True)
+        else:
+            #thumb_html = generate_thumbnail(file_path) if CACHE_THUMBHTML else "No Caching"
+            st.image(file_path, width=150)
+            #st.markdown(thumb_html, unsafe_allow_html=True)
+    except Exception as e:
+        st.error(f"Error displaying thumbnail: {e}")
+
 def generate_deleted_thumbnail_html():
     return """
     <div style="width: 120px; height: 120px; background-color: #ffe6e6; border: 2px dashed #ff4d4d; display: flex; align-items: center; justify-content: center; font-weight: bold; color: #cc0000; font-size: 12px; border-radius: 8px;">
@@ -414,10 +501,19 @@ def main():
         initial_sidebar_state="expanded"  # or "collapsed", "auto"
     )
     #st.title("📸 Google Photos Sync Dashboard")
+    if 'SHOW_HEIC' in st.session_state:
+        SHOW_HEIC = st.session_state.SHOW_HEIC
+    else:
+        st.session_state.SHOW_HEIC = False
 
-    local_folder = st.text_input("Enter local folder path:",value=r"E:\Primary\Photos\2024\7_Jul")
     year = st.number_input("Enter year:", min_value=2000, max_value=2100, value=2024)
     month = st.number_input("Enter month:", min_value=0, max_value=12, value=7)
+    local_folder = fr"E:\Primary\Photos\{year}\{REVERSE_MONTH_MAP.get(month, f"{month:02}")}"
+    col1, col2 = st.columns(2)
+    with col2:
+        override_folder_path = st.checkbox(f"Override Folder Path")
+    with col1:
+        local_folder = st.text_input("Enter local folder path:",value=local_folder if override_folder_path else r"E:\Primary\Photos\2024\7_Jul")
 
     # region Out of Files for Year
     # if st.button("Local files month wise organizing") and os.path.exists(local_folder):
@@ -453,9 +549,10 @@ def main():
     #                 st.text(f"Expected: {year}/{entry['expected_month']}")
     # endregion
 
-    col1, col2, col3, col4, col5 = st.columns(5)
+    col1, col2, col3, col4 = st.columns(4)
 
     with col1:
+        CACHE_THUMBHTML = st.checkbox(f"CACHE THUMNAIL")
         if st.button("Compare Now") and os.path.exists(local_folder):
             clear_all_session()
             service = authenticate_google_photos()
@@ -495,38 +592,66 @@ def main():
             st.session_state.matched_count = matched_count
 
             st.success("Comparison complete!")
-
+        
     with col2:
+        SHOW_HEIC = st.checkbox(f"SHOW HEIC")
+        st.session_state.SHOW_HEIC = SHOW_HEIC
+
+        if st.button("Find Visually Similar Images"):
+            st.info("Comparing images... Please wait.")
+
+            local_images = [f for f, data in st.session_state.local_files_detailed.items() if data.get("match") is False and Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png']]
+            google_images = [data['filename'] for f, data in st.session_state.google_files_details.items() if data.get("match") is False and Path(data['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png']]
+
+            # Show count
+            st.write(f"Processing {len(local_images)} local images against {len(google_images)} Google images.")
+            similar_images = find_similar_images(local_folder,local_images, google_images,year)       
+            similar_images = find_similar_whatsapp(local_folder,st.session_state.local_files_detailed, st.session_state.google_files_details, similar_images)
+            st.session_state.similar_images = similar_images
+
+    with col3:
+        option = st.selectbox(label = "Choose folder", options=["LocalOutside", "Local", "RenameMerged", "Google_Only", "IgnoreLocal","IncludeLocal","Google_Final"],index=0,label_visibility="collapsed")
+        st.session_state.selected_folder = option
+        print(st.session_state.selected_folder)
+
+    with col4:
+        if st.button("▶️ Run PowerShell Script on Folder"):
+            script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
+            run_custom_powershell_script(script_path, os.path.join(local_folder, st.session_state.selected_folder))
+
+    if 'local_files_detailed' in st.session_state:
         if st.button("IMG_E vs IMG_ on Local Only files") and os.path.exists(local_folder):
             st.info("Comparing IMG_E vs IMG_ on local only files... Please wait.")
 
             #Look at all other files 
             # Files that start with "IMG_E" and have no match
             local_img_e_files = [
-                (f, Path(f).name.replace("IMG_E","IMG_"), data["local_timestamp"])
+                (f, normalize_filename(Path(f).name).replace("img_e","img_"), data["local_timestamp"])
                 for f, data in st.session_state.local_files_detailed.items()
                 if data.get("match") is False and Path(f).name.startswith("IMG_E")
             ]
 
             # Files that start with "IMG_" but NOT "IMG_E"
             local_img_files = [
-                (f, Path(f).name, data["local_timestamp"])
+                (f, normalize_filename(Path(f).name), data["local_timestamp"])
                 for f, data in st.session_state.local_files_detailed.items()
                 if Path(f).name.startswith("IMG_") and not Path(f).name.startswith("IMG_E")
             ]
             similar_images = []
             for f_edited, f_edited_name, timestamp_edited in local_img_e_files:
                 for f, f_name, timestamp in local_img_files:
-                    if timestamp_edited == timestamp and f_edited_name == f_name:
+                    if f_edited_name == f_name:
                         edited_size = os.path.getsize(f_edited)
                         size = os.path.getsize(f)
+                        ts_match = timestamp_edited == timestamp
                         if( edited_size > size):
-                            similar_images.append((f_edited, f, -2))
+                            similar_images.append((f_edited, f, -2 if ts_match else -20))
                         elif edited_size < size:
-                            similar_images.append((f_edited, f, -3))
+                            similar_images.append((f_edited, f, -3 if ts_match else -30))
                         else:
-                            similar_images.append((f_edited, f, -4))
+                            similar_images.append((f_edited, f, -4 if ts_match else -40))
                         break
+                        
             local_subfolder = os.path.join(local_folder, "IMG_E_TO_BE_DELETED")
             moved_count = 0
             if similar_images: 
@@ -565,28 +690,21 @@ def main():
                     st.error(f"Failed to move {local_e}: {str(e)}")
             st.success(f"Moved {moved_count} file(s) to '{local_subfolder}'")
 
-    with col3:
-        if st.button("Find Visually Similar Images"):
-            st.info("Comparing images... Please wait.")
+        # Create 4 columns
+        col1, col2, col3, col4 = st.columns(4)
 
-            local_images = [f for f, data in st.session_state.local_files_detailed.items() if data.get("match") is False and Path(f).suffix.lower() in ['.jpg', '.jpeg', '.png']]
-            google_images = [data['filename'] for f, data in st.session_state.google_files_details.items() if data.get("match") is False and Path(data['filename']).suffix.lower() in ['.jpg', '.jpeg', '.png']]
+        # Place a checkbox in each column
+        with col1:
+            show_section_1 = st.checkbox(f"Local files outside time interval ({len(st.session_state.local_files_outside_of_time)})")
 
-            # Show count
-            st.write(f"Processing {len(local_images)} local images against {len(google_images)} Google images.")
-            similar_images = find_similar_images(local_folder,local_images, google_images)       
-            similar_images = find_similar_whatsapp(local_folder,st.session_state.local_files_detailed, st.session_state.google_files_details, similar_images)
-            st.session_state.similar_images = similar_images
+        with col2:
+            show_section_2 = st.checkbox(f"🔁 Local only Files - {st.session_state.local_only_count}")
 
-    with col4:
-        option = st.selectbox("", ["LocalOutside", "Local", "RenameMerged", "Google_Only", "IgnoreLocal"],index=0)
-        st.session_state.selected_folder = option
-        print(st.session_state.selected_folder)
+        with col3:
+            show_section_3 = st.checkbox(f"☁️ Google Only Files ({st.session_state.google_only_count})")
 
-    with col5:
-        if st.button("▶️ Run PowerShell Script on Folder"):
-            script_path = r"E:\Primary\Photos\Tools\filechange.ps1"
-            run_custom_powershell_script(script_path, os.path.join(local_folder, st.session_state.selected_folder))
+        with col4:
+            show_section_4 = st.checkbox(f"🔁 Common Files (Matched Only) - {st.session_state.matched_count}")
 
     if 'similar_images' in st.session_state:
         with st.expander(f"📁 Visually Similar Images between local only to google only ({len(st.session_state.similar_images)})", expanded=False):
@@ -595,7 +713,8 @@ def main():
 
                 if st.button("Rename and merge local files for visual similar"):
                     renamed_count = 0
-                    rename_dir = os.path.join(local_folder, "RenameMerged")
+                    #rename_dir = os.path.join(local_folder, "RenameMerged")
+                    rename_dir = local_folder
                     for l_path, g_name, distance in st.session_state.similar_images:
                         original_dir = os.path.dirname(l_path)
                         os.makedirs(rename_dir, exist_ok=True)
@@ -606,7 +725,7 @@ def main():
                             if os.path.abspath(l_path) != os.path.abspath(new_path):
                                 os.rename(l_path, new_path)
                                 local_files_detailed[new_path] = local_files_detailed[l_path]
-                                local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path)
+                                local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path) if CACHE_THUMBHTML else "No Caching"
                                 local_files_detailed[new_path]["match_type"] = "Visual Similar"
                                 local_files_detailed[new_path]["match"] = True
                                 del local_files_detailed[l_path]
@@ -656,7 +775,7 @@ def main():
             else:
                 st.warning("No visually similar images found.")
     
-    if 'local_files_outside_of_time' in st.session_state:
+    if 'local_files_outside_of_time' in st.session_state and show_section_1:
         with st.expander(f"📁 Local Files Outside Time Interval ({len(st.session_state.local_files_outside_of_time)})", expanded=False):
 
             # Button to move all local-only files
@@ -683,7 +802,7 @@ def main():
                         st.video(file_path, format="video/mp4")
                     else:
                         # Render image thumbnail
-                        thumb_html = generate_thumbnail(file_path)
+                        thumb_html = generate_thumbnail(file_path) if CACHE_THUMBHTML else "No Caching"
                         st.markdown(thumb_html, unsafe_allow_html=True)
 
                     st.text(f"{filename}\n{format_local_timestamp(file_path)}")
@@ -692,7 +811,7 @@ def main():
                         os.remove(file_path)
                         st.success(f"Deleted {filename}")
 
-    if 'local_files_detailed' in st.session_state:
+    if 'local_files_detailed' in st.session_state and show_section_2:
         with st.expander(f"🔁 Local only Files - {st.session_state.local_only_count}", expanded=False):
             print('processing local_only_files')
             # Button to move all local-only files
@@ -712,7 +831,7 @@ def main():
                         os.rename(file_path, new_path)
                         moved_count += 1
                         local_files_detailed[new_path] = local_files_detailed[file_path]
-                        local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path)
+                        local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path) if CACHE_THUMBHTML else "No Caching"
                         del local_files_detailed[file_path]
                     except Exception as e:
                         st.error(f"Failed to move {file_path}: {str(e)}")
@@ -734,7 +853,7 @@ def main():
                         os.rename(file_path, new_path)
                         moved_count += 1
                         #local_files_detailed[new_path] = local_files_detailed[file_path]
-                        #local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path)
+                        #local_files_detailed[new_path]["thumb_html"] = generate_thumbnail(new_path) if CACHE_THUMBHTML else "No Caching"
                         del local_files_detailed[file_path]
                     except Exception as e:
                         st.error(f"Failed to move {file_path}: {str(e)}")
@@ -750,7 +869,10 @@ def main():
             cols = st.columns(4)
             for idx, (file_path, data) in enumerate(local_only_files.items()):
                 with cols[idx % 4]:
-                    st.markdown(data['thumb_html'], unsafe_allow_html=True)
+                    if CACHE_THUMBHTML:
+                        st.markdown(data['thumb_html'], unsafe_allow_html=True)  
+                    else: 
+                        showThumnail(st, file_path)
                     st.text(f"{data["filename"]}\n{data["local_timestamp"]}")
                     if st.button("Delete", key=f"delete_local_{idx}"):
                         os.remove(file_path)
@@ -761,51 +883,175 @@ def main():
                     
             print('end processing local_only_files')
 
-    if 'google_files_details' in st.session_state:
+    if 'google_files_details' in st.session_state and show_section_3:
         with st.expander(f"☁️ Google Only Files ({st.session_state.google_only_count})", expanded=False):
+
+            cols = st.columns(4)
+            col1, col2, col3, col4 = st.columns(4)
 
             # region "Google only "
             print('started processing google only files')
-            if st.button("📥 Open All in New Tabs for Manual Download "):
-                google_files_details = st.session_state['google_files_details']
-                google_only_files = {
-                    path: data
-                    for path, data in google_files_details.items()
-                    if not data.get("match", False)
-                }
-                for path, data in list(google_only_files.items()):
-                    webbrowser.open_new_tab(data['product_url'])
-                st.success("Opened all Google-only files in new browser tabs.")
 
-            # Button to download all Google-only files
-            if st.button("📥 Download All to 'Google_Only' Subfolder "):
-                print('started downloading google only files')
-                download_folder = os.path.join(local_folder, "Google_Only")
-                os.makedirs(download_folder, exist_ok=True)
-                downloaded_count = 0
+            with col1:
+                if st.button("📥 Open All in New Tabs for Manual Download "):
+                    google_files_details = st.session_state['google_files_details']
+                    google_only_files = {
+                        path: data
+                        for path, data in google_files_details.items()
+                        if not data.get("match", False)
+                    }
+                    for path, data in list(google_only_files.items()):
+                        webbrowser.open_new_tab(data['product_url'])
+                    st.success("Opened all Google-only files in new browser tabs.")
 
-                google_files_details = st.session_state['google_files_details']
-                google_only_files = {
-                    path: data
-                    for path, data in google_files_details.items()
-                    if not data.get("match", False)
-                }
-                for path, data in list(google_only_files.items()):
-                    download_url = data['base_url'] + "=d"
-                    save_path = os.path.join(download_folder, data['filename'])
-                    print('Downloading to ',save_path)
-                    try:
-                        response = requests.get(download_url)
-                        if response.status_code == 200:
-                            with open(save_path, 'wb') as f:
-                                f.write(response.content)
-                            downloaded_count += 1
-                        else:
-                            st.error(f"Failed to download {data['filename']}")
-                    except Exception as e:
-                        st.error(f"Error downloading {data['filename']}: {str(e)}")
+            with col2:
+                # Button to download all Google-only files
+                if st.button("📥 Download All to 'Google_Only' Subfolder "):
+                    print('started downloading google only files')
+                    download_folder = os.path.join(local_folder, "Google_Only")
+                    os.makedirs(download_folder, exist_ok=True)
+                    downloaded_count = 0
 
-                st.success(f"Downloaded {downloaded_count} file(s) to '{download_folder}'")
+                    google_files_details = st.session_state['google_files_details']
+                    google_only_files = {
+                        path: data
+                        for path, data in google_files_details.items()
+                        if not data.get("match", False)
+                    }
+                    for path, data in list(google_only_files.items()):
+                        download_url = data['base_url'] + "=d"
+                        save_path = os.path.join(download_folder, data['filename'])
+                        print('Downloading to ',save_path)
+                        try:
+                            response = requests.get(download_url)
+                            if response.status_code == 200:
+                                with open(save_path, 'wb') as f:
+                                    f.write(response.content)
+                                downloaded_count += 1
+                            else:
+                                st.error(f"Failed to download {data['filename']}")
+                        except Exception as e:
+                            st.error(f"Error downloading {data['filename']}: {str(e)}")
+
+                    st.success(f"Downloaded {downloaded_count} file(s) to '{download_folder}'")
+
+            with col3:
+                if st.button("📂 Copy from GoogleTakeout 'Google_Final' Subfolder "):
+                    print('started copying google only files from takeout')
+                    download_folder = os.path.join(local_folder, "Google_Final")
+                    os.makedirs(download_folder, exist_ok=True)
+                    downloaded_count = 0
+
+                    google_files_details = st.session_state['google_files_details']
+                    google_only_files = {
+                        path: data
+                        for path, data in google_files_details.items()
+                        if not data.get("match", False)
+                    }
+                    google_folder = r"E:\Primary\GooglePhotos\Extracted\Takeout\Google Photos\Photos from "+str(year)
+
+                    for path, data in list(google_only_files.items()):
+                        source_path = os.path.join(google_folder, data['filename'])
+                        save_path = os.path.join(download_folder, data['filename'])
+                        print('Copying to', save_path)
+                        try:
+                            if os.path.exists(source_path):
+                                shutil.copy2(source_path, save_path)
+                                downloaded_count += 1
+
+                                # Try to find the corresponding JSON metadata file
+                                json_filename = get_metadata_filename(data['filename'])
+                                json_path = os.path.join(google_folder, json_filename)
+                                json_save_path = os.path.join(download_folder, json_filename)
+                                print('Copying to', json_save_path)
+
+                                if os.path.exists(json_path):
+                                    shutil.copy2(json_path, json_save_path)
+                                    with open(json_path, 'r', encoding='utf-8') as f:
+                                        metadata = json.load(f)
+
+                                    # Prepare exiftool command
+                                    exif_args = []
+
+                                    # Set creation date
+                                    if 'photoTakenTime' in metadata:
+                                        timestamp = metadata['photoTakenTime']['timestamp']
+                                        timestamp = int(timestamp)
+                                        dt = datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc)
+                                        formatted_time = dt.strftime('%Y:%m:%d %H:%M:%S')
+                                        exif_args += [
+                                            '-DateTimeOriginal=' + formatted_time,
+                                            '-CreateDate=' + formatted_time,
+                                            '-ModifyDate=' + formatted_time,
+                                            '-FileCreateDate=' + formatted_time,
+                                            '-FileModifyDate=' + formatted_time
+                                        ]
+                                        if timestamp:
+                                            timestamp = int(timestamp)
+                                            formatted_time = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(timestamp))
+                                            # Update file system dates: creation and modified
+                                            os.utime(save_path, (timestamp, timestamp))  # (access time, modification time)
+                                            print(f"Updated file system dates for {save_path} to {formatted_time}")
+
+                                    # Set GPS info
+                                    if 'geoData' in metadata and metadata['geoData']:
+                                        geo = metadata['geoData']
+                                        if geo.get('latitude') and geo.get('longitude'):
+                                            exif_args += [
+                                                f"-GPSLatitude={geo['latitude']}",
+                                                f"-GPSLongitude={geo['longitude']}",
+                                                "-GPSLatitudeRef=N" if geo['latitude'] >= 0 else "-GPSLatitudeRef=S",
+                                                "-GPSLongitudeRef=E" if geo['longitude'] >= 0 else "-GPSLongitudeRef=W",
+                                            ]
+                                        if geo.get('altitude') is not None:
+                                            exif_args.append(f"-GPSAltitude={geo['altitude']}")
+
+                                    # Run exiftool to update the copied HEIC
+                                    if exif_args:
+                                        print(f"Applying exiftool to {save_path}")
+                                        result = subprocess.run(
+                                            ['exiftool', *exif_args, '-overwrite_original', save_path],
+                                            capture_output=True,
+                                            text=True
+                                        )
+                                        if result.returncode != 0:
+                                            print(f"Exiftool error: {result.stderr}")
+                                            """ 
+                                            if "Not a valid HEIC" in result.stderr:
+                                                print(f"Detected invalid HEIC: {save_path}")
+
+                                                # Attempt to fix the HEIC file
+                                                fixed_save_path = fix_invalid_heic(save_path)
+                                                if fixed_save_path and os.path.exists(fixed_save_path):
+                                                    # Now apply exiftool to the fixed file
+                                                    subprocess.run(
+                                                        ['exiftool', *exif_args, '-overwrite_original', fixed_save_path],
+                                                        check=True
+                                                    )
+                                                    print("Exif metadata applied to fixed file.")
+
+                                                    # (Optional) Replace old file
+                                                    os.remove(save_path)
+                                                    os.rename(fixed_save_path, save_path)
+                                                    print(f"Replaced original broken HEIC with fixed version.")
+                                                else:
+                                                    print(f"Failed to fix and reapply metadata to {save_path}")
+                                            else:
+                                                print(f"Exiftool error: {result.stderr}")
+                                            """
+                                        else:
+                                            print(f"Exif metadata applied to {save_path}")
+
+                                else:
+                                    print(f"No metadata JSON found for {data['filename']} at {json_path}")
+
+                            else:
+                                st.error(f"Source file not found: {source_path}")
+                        except Exception as e:
+                            st.error(f"Error copying {data['filename']}: {e}")
+                    st.success(f"Copied {downloaded_count} file(s) to '{download_folder}'")
+            with col4:
+                pass
 
             cols = st.columns(4)
             google_files_details = st.session_state['google_files_details']
@@ -825,7 +1071,7 @@ def main():
             print('end processing google only files')
             # endregion
 
-    if 'local_files_detailed' in st.session_state and 'google_files_details' in st.session_state:
+    if 'local_files_detailed' in st.session_state and 'google_files_details' in st.session_state and show_section_4:
         with st.expander(f"🔁 Common Files (Matched Only) - {st.session_state.matched_count}", expanded=False):
             local_files_detailed = st.session_state['local_files_detailed']
             google_files_details = st.session_state['google_files_details']
@@ -857,7 +1103,10 @@ def main():
                     
                     with col1:
                         st.markdown("**Local**")
-                        st.markdown(local_data["thumb_html"], unsafe_allow_html=True)
+                        if CACHE_THUMBHTML:
+                            st.markdown(local_data["thumb_html"], unsafe_allow_html=True)
+                        else:
+                            showThumnail(st, local_path)
                         open_key = md5(local_path.encode()).hexdigest()
                         st.text(f"{local_data['local_timestamp']}")
                         if st.button(f"{local_data['filename']}", key=f"open_{open_key}", help="Open local file", on_click=open_file, args=(local_path,)):
