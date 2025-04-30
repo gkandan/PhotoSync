@@ -240,6 +240,8 @@ def get_local_files(local_folder, year, month):
             continue
 
         for file in files:
+            if "Google_Final" in root.split(os.sep) and file.lower().endswith('.json'):
+                continue
             file_path = os.path.join(root, file)
             file_mod_time = datetime.datetime.fromtimestamp(os.path.getmtime(file_path))
             if "IncludeLocal" in root.split(os.sep) or (file_mod_time.year == year and (file_mod_time.month == month or month == 0)):
